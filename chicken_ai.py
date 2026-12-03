@@ -26,23 +26,26 @@ import customtkinter as ctk
 from PIL import Image, ImageTk
 
 import local_ai
+import ollama_ai
 
 APP_NAME = "Chicken AI"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 CHANNEL = "beta"
 GITHUB_REPO = "cezary-lonski/chicken-ai"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL = "gemini-flash-latest"
 DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image"
 FALLBACK_MODEL = "gemini-flash-lite-latest"
-PROVIDERS = {"gemini": "Gemini", "claude": "Claude", "openai": "OpenAI"}
+PROVIDERS = {"gemini": "Gemini", "claude": "Claude", "openai": "OpenAI", "ollama": "Ollama (lokalnie, bez klucza)"}
 MODEL_PRESETS = {
-    "gemini": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest", "gemini-2.5-flash",
-               "gemini-2.5-pro"],
+    "gemini": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest"],
     "claude": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
     "openai": ["gpt-4o-mini", "gpt-4o", "gpt-4.1", "gpt-4.1-mini", "gpt-5"],
+    "ollama": [ollama_ai.DEFAULT_MODEL, "qwen3:4b", "llama3.2:3b"],
 }
-DEFAULT_MODELS = {"gemini": DEFAULT_MODEL, "claude": "claude-sonnet-5-5", "openai": "gpt-4o-mini"}
+DEFAULT_MODELS = {"gemini": DEFAULT_MODEL, "claude": "claude-sonnet-5-5", "openai": "gpt-4o-mini",
+                  "ollama": ollama_ai.DEFAULT_MODEL}
+RETIRED_MODELS = {"gemini-2.5-pro": "gemini-pro-latest", "gemini-2.5-flash": "gemini-flash-latest"}
 CLAUDE_URL = "https://api.anthropic.com/v1/messages"
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 OPENAI_IMG_URL = "https://api.openai.com/v1/images/generations"
@@ -582,9 +585,15 @@ def openai_stream_text(s, history, system):
                     yield tok
 
 
-def stream_text(s, history, system):
+def stream_text(s, history, system, status=None):
     p = s["provider"]
-    if p == "claude":
+    if p == "ollama":
+        try:
+            yield from ollama_ai.stream_chat(s["models"].get("ollama") or ollama_ai.DEFAULT_MODEL, history, system,
+                                             s["temperature"], s["max_tokens"], status)
+        except ollama_ai.OllamaError as e:
+            raise GeminiError(str(e))
+    elif p == "claude":
         yield from claude_stream_text(s, history, system)
     elif p == "openai":
         yield from openai_stream_text(s, history, system)
@@ -1094,6 +1103,7 @@ class App(ctk.CTk):
         if loaded.get("model"):
             models["gemini"] = loaded["model"]
         models.update(loaded.get("models", {}))
+        models = {k: RETIRED_MODELS.get(v, v) for k, v in models.items()}
         self.settings["keys"], self.settings["models"] = keys, models
         self.settings.pop("api_key", None)
         self.settings.pop("model", None)
@@ -1118,9 +1128,8 @@ class App(ctk.CTk):
         self.new_chat()
         self.refresh_agent_ui()
         self.set_status(self.ready_text() if self.has_key() else "Brak klucza API")
-        if not self.has_key():
-            self.add_bubble("assistant", no_key_msg(self.settings["provider"]))
         self.after(40, self.poll)
+        self.after(600, self.ask_about_key)
         self.after(2500, lambda: threading.Thread(target=self.update_worker, daemon=True).start())
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -1338,7 +1347,7 @@ class App(ctk.CTk):
             e.grid(row=3 + 2 * i, column=0, sticky="ew", pady=(2, 8))
             e.insert(0, self.settings["keys"].get(pk, ""))
             self.key_entries[pk] = e
-        ctk.CTkLabel(prov, text="Klucze zapisywane tylko na tym komputerze. Obrazki: Gemini lub OpenAI.",
+        ctk.CTkLabel(prov, text="Klucze zapisywane tylko na tym komputerze. Ollama działa bez klucza. Obrazki i filmy są zawsze lokalne.",
                      font=small, text_color=C_MUTED, anchor="w").grid(row=8, column=0, sticky="w")
         ctk.CTkLabel(prov, text="Model dla wybranego dostawcy", font=lf, text_color=C_TEXT,
                      anchor="w").grid(row=9, column=0, sticky="w", pady=(10, 0))
@@ -1347,20 +1356,6 @@ class App(ctk.CTk):
         self.model_tmp = dict(self.settings["models"])
         self.cur_prov = self.settings["provider"]
         self.model_entry.insert(0, self.model_tmp[self.cur_prov])
-        ctk.CTkLabel(f, text="Model do obrazków (może wymagać płatnego planu Gemini)", font=lf, text_color=C_TEXT,
-                     anchor="w").grid(row=12, column=0, sticky="w", padx=20)
-        self.imodel_entry = ctk.CTkEntry(f, fg_color="#3a363b", border_width=0, text_color=C_TEXT, height=38)
-        self.imodel_entry.grid(row=13, column=0, sticky="ew", padx=20, pady=(4, 10))
-        self.imodel_entry.insert(0, self.settings["image_model"])
-        ctk.CTkLabel(f, text="Skąd brać obrazki", font=lf, text_color=C_TEXT, anchor="w"
-                     ).grid(row=14, column=0, sticky="w", padx=20)
-        self.ib_names = {"cloud": "Z chmury (Gemini / OpenAI, klucz API)",
-                         "local": "Lokalnie (Stable Diffusion, bez klucza)"}
-        self.ib_menu = ctk.CTkOptionMenu(f, values=list(self.ib_names.values()), fg_color="#3a363b",
-                                         button_color=C_ACCENT, button_hover_color=C_ACCENT_HOVER,
-                                         text_color=C_TEXT, dropdown_fg_color=C_BUBBLE, height=36, width=340)
-        self.ib_menu.grid(row=15, column=0, sticky="w", padx=20, pady=(4, 10))
-        self.ib_menu.set(self.ib_names.get(self.settings.get("image_backend"), self.ib_names["cloud"]))
         ctk.CTkLabel(f, text="Folder lokalnego studia (ComfyUI do obrazków i filmów)", font=lf, text_color=C_TEXT,
                      anchor="w").grid(row=16, column=0, sticky="w", padx=20)
         self.studio_entry = ctk.CTkEntry(f, fg_color="#3a363b", border_width=0, text_color=C_TEXT, height=38)
@@ -1535,8 +1530,6 @@ class App(ctk.CTk):
             "provider": {v: k for k, v in PROVIDERS.items()}[self.prov_menu.get()],
             "keys": {k: e.get().strip() for k, e in self.key_entries.items()},
             "models": dict(self.model_tmp),
-            "image_model": self.imodel_entry.get().strip() or DEFAULT_IMAGE_MODEL,
-            "image_backend": {v: k for k, v in self.ib_names.items()}[self.ib_menu.get()],
             "studio_dir": self.studio_entry.get().strip() or local_ai.DEFAULT_STUDIO,
             "temperature": round(self.temp_sl.get(), 1),
             "max_tokens": int(self.tok_sl.get()),
@@ -1577,7 +1570,34 @@ class App(ctk.CTk):
         self.after(2500, lambda: None if self.busy else self.set_status(self.ready_text()))
 
     def has_key(self):
-        return bool(self.settings["keys"].get(self.settings["provider"]))
+        return self.settings["provider"] == "ollama" or bool(self.settings["keys"].get(self.settings["provider"]))
+
+    def has_cloud_key(self):
+        return any(self.settings["keys"].get(k) for k in ("gemini", "claude", "openai"))
+
+    def ask_about_key(self):
+        """Na starcie: bez klucza API pytamy, czy podłączyć klucz, czy rozmawiać lokalnie przez Ollamę."""
+        if self.has_cloud_key() or self.settings.get("asked_key"):
+            return
+        ok = messagebox.askyesno(
+            "Chicken AI",
+            "Chcesz podłączyć klucz API, żeby płynniej rozmawiać?\n\n"
+            "Tak - przejdziesz do Ustawień i wkleisz klucz (np. darmowy Gemini z aistudio.google.com/apikey).\n\n"
+            "Nie - kurczak będzie rozmawiał lokalnie przez Ollamę: za darmo i bez internetu, ale wolniej.\n\n"
+            "Obrazki i filmy zawsze powstają lokalnie na Twojej karcie graficznej.")
+        self.settings["asked_key"] = True
+        if ok:
+            self.show_page("settings")
+            self.key_entries["gemini"].focus_set()
+        else:
+            self.settings["provider"] = "ollama"
+            self.prov_menu.set(PROVIDERS["ollama"])
+            self.on_provider(PROVIDERS["ollama"])
+            self.refresh_model_menu()
+            self.set_status(self.ready_text())
+            self.add_bubble("assistant", "Dobra, gadamy lokalnie przez Ollamę. Za pierwszym razem pobiorę model "
+                                         "(ok. 3 GB), potem już bez czekania. Kokoko!")
+        save_json(SETTINGS_FILE, self.settings)
 
     def ready_text(self):
         return "Gotowy ● " + PROVIDERS[self.settings["provider"]] + " · " + persona_by_id(self.settings["persona"])["name"]
@@ -2145,7 +2165,7 @@ class App(ctk.CTk):
             want_image, text = True, text[7:].strip()
         elif text.lower().startswith("/film "):
             want_image, text = "video", text[6:].strip()
-        local = want_image == "video" or (want_image and self.settings.get("image_backend") == "local")
+        local = bool(want_image)  # obrazki i filmy zawsze lokalnie
         if not local and not self.has_key():
             self.add_bubble("assistant", no_key_msg(self.settings["provider"]))
             self.show_page("settings")
@@ -2266,10 +2286,14 @@ class App(ctk.CTk):
     def generate(self, history, settings, gid):
         self.tl.gid = gid
         try:
-            if settings["agent"]:
+            if settings["agent"] and settings["provider"] == "ollama":
+                self.emit(("tool", "Tryb agenta działa z kluczem API (Gemini/Claude/OpenAI). Odpowiadam zwykle."))
+                for tok in stream_text(settings, history, settings["prompt"], self.local_status(self.tl.gid)):
+                    self.emit(("token", tok))
+            elif settings["agent"]:
                 self.run_agent(history, settings)
             else:
-                for tok in stream_text(settings, history, settings["prompt"]):
+                for tok in stream_text(settings, history, settings["prompt"], self.local_status(self.tl.gid)):
                     self.emit(("token", tok))
         except Stopped:
             return
@@ -2279,17 +2303,27 @@ class App(ctk.CTk):
             self.emit(("error", f"Błąd: {e}"))
         self.emit(("done", None))
 
-    def to_sd_prompts(self, settings, template, text, n):
-        """Tłumaczy opis na angielskie prompty SD przez wybranego dostawcę czatu (jeśli jest klucz)."""
-        if not settings["keys"].get(settings["provider"]):
-            return []
-        try:
-            st = dict(settings, temperature=0.7, max_tokens=1024)
-            out = "".join(stream_text(st, [{"role": "user", "content": template.format(text=text, n=n)}], ""))
-            return local_ai.clean_lines(out)
-        except Exception as e:
-            dbg(f"local: tłumaczenie promptu nie wyszło: {e}")
-            return []
+    def to_sd_prompts(self, settings, template, text, n, status=None):
+        """Opis po polsku -> angielskie prompty SD. Najpierw Ollama (lokalnie), potem klucz API, na końcu bez zmian."""
+        prompt = template.format(text=text, n=n)
+        if ollama_ai.available():
+            try:
+                if status:
+                    status("Ollama pisze opis dla Stable Diffusion...")
+                model = settings["models"].get("ollama") or ollama_ai.DEFAULT_MODEL
+                lines = local_ai.clean_lines(ollama_ai.ask(model, prompt, status=status))
+                if lines:
+                    return lines
+            except Exception as e:
+                dbg(f"local: Ollama nie napisała promptu: {e}")
+        p = settings["provider"]
+        if p != "ollama" and settings["keys"].get(p):
+            try:
+                st = dict(settings, temperature=0.7, max_tokens=1024)
+                return local_ai.clean_lines("".join(stream_text(st, [{"role": "user", "content": prompt}], "")))
+            except Exception as e:
+                dbg(f"local: tłumaczenie promptu nie wyszło: {e}")
+        return []
 
     def local_status(self, gid):
         def status(text):
@@ -2304,7 +2338,7 @@ class App(ctk.CTk):
             parts = local_ai.split_parts(text)
             n = len(parts) if len(parts) > 1 else 3
             status("Film: układam sceny...")
-            scenes = self.to_sd_prompts(settings, local_ai.SCENE_PROMPT, " | ".join(parts), n)
+            scenes = self.to_sd_prompts(settings, local_ai.SCENE_PROMPT, " | ".join(parts), n, status)
             if len(parts) > 1 and len(scenes) != len(parts):
                 scenes = scenes[:len(parts)] if len(scenes) > len(parts) else []
             if not scenes:
@@ -2327,15 +2361,10 @@ class App(ctk.CTk):
     def generate_image(self, prompt, settings, gid):
         self.tl.gid = gid
         try:
-            if settings.get("image_backend") == "local":
-                status = self.local_status(gid)
-                sd = (self.to_sd_prompts(settings, local_ai.IMAGE_PROMPT, prompt, 1) or [prompt])[0]
-                path = local_ai.make_local_image(self.studio, sd, cancel=lambda: gid != self.gen_id, status=status)
-                self.emit(("image", (path, "Proszę, oto Twój obrazek! (narysowany lokalnie)")))
-                self.emit(("done", None))
-                return
-            path, caption = make_image(settings, prompt)
-            self.emit(("image", (path, caption or "Proszę, oto Twój obrazek!")))
+            status = self.local_status(gid)
+            sd = (self.to_sd_prompts(settings, local_ai.IMAGE_PROMPT, prompt, 1, status) or [prompt])[0]
+            path = local_ai.make_local_image(self.studio, sd, cancel=lambda: gid != self.gen_id, status=status)
+            self.emit(("image", (path, "Proszę, oto Twój obrazek! (narysowany lokalnie)")))
         except (Stopped, local_ai.Cancelled):
             return
         except local_ai.LocalError as e:
