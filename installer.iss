@@ -1,4 +1,4 @@
-#define AppVer "0.4.3-beta"
+﻿#define AppVer "0.5.0-beta"
 [Setup]
 AppId={{8E3B1C0A-5D7F-4B7E-9A55-C41C4E1C0A01}
 AppName=Chicken AI
@@ -22,7 +22,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
 
 [Files]
-Source: "C:\cb\dist\ChickenAI\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "D:\cb\dist\ChickenAI\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{group}\Chicken AI"; Filename: "{app}\ChickenAI.exe"
