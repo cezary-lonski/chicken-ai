@@ -32,7 +32,7 @@ import models
 import ollama_ai
 
 APP_NAME = "Chicken AI"
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 CHANNEL = "beta"
 GITHUB_REPO = "cezary-lonski/chicken-ai"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -397,6 +397,67 @@ BUILTIN_GOOGLE_SECRET = ""
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
+
+
+GITHUB_CLIENT_ID = ""  # wbudowany Client ID aplikacji OAuth na GitHubie (Device Flow) - publiczny, bez sekretu
+
+
+def github_device_login(client_id, on_code, cancel=None, timeout=900):
+    """Logowanie przez GitHub (Device Flow): on_code(user_code, url) pokazuje kod, potem czekamy na zatwierdzenie.
+    Zwraca {"name", "email", "picture": bajty lub None}. Token nie jest nigdzie zapisywany."""
+    def post(url, data):
+        req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode(), method="POST",
+                                     headers={"Accept": "application/json", "User-Agent": "ChickenAI"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+    d = post("https://github.com/login/device/code", {"client_id": client_id, "scope": "read:user user:email"})
+    if "device_code" not in d:
+        raise RuntimeError("GitHub odrzucił Client ID: " + d.get("error_description", d.get("error", "?")) +
+                           " (czy w aplikacji OAuth jest zaznaczone „Enable Device Flow”?)")
+    on_code(d["user_code"], d.get("verification_uri", "https://github.com/login/device"))
+    interval, end = int(d.get("interval", 5)), time.time() + min(timeout, int(d.get("expires_in", 900)))
+    token = None
+    while time.time() < end:
+        for _ in range(interval * 10):
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("Anulowano logowanie.")
+            time.sleep(0.1)
+        r = post("https://github.com/login/oauth/access_token", {
+            "client_id": client_id, "device_code": d["device_code"],
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        if r.get("access_token"):
+            token = r["access_token"]
+            break
+        err = r.get("error")
+        if err == "slow_down":
+            interval += 5
+        elif err != "authorization_pending":
+            raise RuntimeError("GitHub: " + r.get("error_description", err or "nieznany błąd"))
+    if not token:
+        raise RuntimeError("Minął czas na wpisanie kodu - spróbuj jeszcze raz.")
+
+    def api(path):
+        req = urllib.request.Request("https://api.github.com" + path, headers={
+            "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "User-Agent": "ChickenAI"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+    u = api("/user")
+    email = u.get("email")
+    if not email:
+        try:
+            mails = api("/user/emails")
+            email = next((m["email"] for m in mails if m.get("primary")), mails[0]["email"] if mails else None)
+        except Exception:
+            email = None
+    pic = None
+    if u.get("avatar_url"):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(u["avatar_url"], headers={"User-Agent": "ChickenAI"}),
+                                        timeout=30) as r:
+                pic = r.read()
+        except Exception:
+            pic = None
+    return {"name": u.get("name") or u.get("login"), "email": email or f"{u.get('login')}@github", "picture": pic}
 
 
 def google_login(client_id, client_secret, timeout=180, open_browser=webbrowser.open, cancel=None):
@@ -1336,7 +1397,7 @@ class App(ctk.CTk):
         self.bind("<Configure>", self.on_window_resize, add="+")
         self.acct_lbl = ctk.CTkLabel(card, text="", font=ctk.CTkFont("Segoe UI", 12), text_color=C_MUTED, anchor="w")
         self.acct_lbl.pack(fill="x", padx=14, pady=(2, 0))
-        self.login_btn = ctk.CTkButton(card, text="Zaloguj się przez Google", height=32, corner_radius=16,
+        self.login_btn = ctk.CTkButton(card, text="Zaloguj się", height=32, corner_radius=16,
                                        fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER, text_color="#2a1f0c",
                                        font=ctk.CTkFont("Segoe UI", 13, "bold"), command=self.login_button)
         self.login_btn.pack(fill="x", padx=14, pady=(4, 2))
@@ -2063,12 +2124,12 @@ class App(ctk.CTk):
         if pr:
             self.login_btn.configure(text="Wyloguj", fg_color="#3a363b", hover_color="#4a4548", text_color=C_TEXT)
         else:
-            self.login_btn.configure(text="Zaloguj się przez Google", fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+            self.login_btn.configure(text="Zaloguj się", fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
                                      text_color="#2a1f0c")
         self.acct_status.configure(
             text=f"Zalogowano jako {pr['name']} ({pr['email']})" if pr else
             "Niezalogowany. Logowanie nie jest wymagane do korzystania z aplikacji. Zaloguj się e-mailem przyciskiem "
-            "w panelu bocznym albo kontem Google (wymaga Client ID i Secret z Google Cloud Console, typ: Desktop app).")
+            "w panelu bocznym albo kontem GitHub (przycisk w oknie logowania).")
 
     def login_button(self):
         if self.settings.get("profile"):
@@ -2106,8 +2167,8 @@ class App(ctk.CTk):
         ctk.CTkButton(d, text="Zaloguj", height=40, corner_radius=20, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
                       text_color="#2a1f0c", font=ctk.CTkFont("Segoe UI", 14, "bold"),
                       command=self.email_login).pack(fill="x", padx=40, pady=(0, 6))
-        ctk.CTkButton(d, text="Zaloguj przez Google", height=34, corner_radius=17, fg_color="#3a363b",
-                      hover_color="#4a4548", text_color=C_TEXT, command=self.email_to_google).pack(fill="x", padx=40)
+        ctk.CTkButton(d, text="Zaloguj przez GitHub", height=34, corner_radius=17, fg_color="#3a363b",
+                      hover_color="#4a4548", text_color=C_TEXT, command=self.email_to_github).pack(fill="x", padx=40)
         ctk.CTkButton(d, text="Anuluj", height=30, fg_color="transparent", hover_color="#2e2a2d", text_color=C_MUTED,
                       command=d.destroy).pack(pady=(4, 0))
         d.after(150, lambda: (d.lift(), d.focus_force(), d.name.focus_set()))
@@ -2124,6 +2185,95 @@ class App(ctk.CTk):
     def email_to_google(self):
         self.email_dlg.destroy()
         self.open_login_dialog()
+
+    def email_to_github(self):
+        self.email_dlg.destroy()
+        self.open_github_dialog()
+
+    def open_github_dialog(self):
+        old = getattr(self, "gh_dlg", None)
+        if old is not None and old.winfo_exists():
+            old.lift()
+            return
+        d = self.gh_dlg = ctk.CTkToplevel(self)
+        d.title("Zaloguj przez GitHub")
+        d.configure(fg_color=C_MAIN)
+        d.resizable(False, False)
+        d.transient(self)
+        w, h = 460, 420
+        d.geometry(f"{w}x{h}+{self.winfo_rootx() + (self.winfo_width() - w) // 2}+{self.winfo_rooty() + 70}")
+        ctk.CTkLabel(d, text="Zaloguj przez GitHub", font=ctk.CTkFont("Segoe UI", 20, "bold"), text_color=C_TEXT
+                     ).pack(pady=(18, 4))
+        d.msg = ctk.CTkLabel(d, text="", font=ctk.CTkFont("Segoe UI", 13), text_color=C_MUTED, wraplength=400)
+        d.msg.pack(padx=24, pady=(0, 8))
+        d.code = ctk.CTkLabel(d, text="", font=ctk.CTkFont("Consolas", 34, "bold"), text_color=C_ACCENT)
+        d.code.pack(pady=4)
+        d.cid = None
+        cid = GITHUB_CLIENT_ID or self.settings.get("github_client_id", "")
+        if not cid:
+            d.msg.configure(text="Raz trzeba utworzyć aplikację OAuth na GitHubie: github.com/settings/developers → "
+                                 "New OAuth App, zaznacz „Enable Device Flow” i wklej tu Client ID.")
+            d.cid = ctk.CTkEntry(d, fg_color="#3a363b", border_width=0, text_color=C_TEXT, height=34, width=400,
+                                 placeholder_text="Client ID (np. Ov23li...)")
+            d.cid.pack(pady=(0, 6))
+            ctk.CTkButton(d, text="Otwórz GitHub Developer settings", height=30, fg_color="#3a363b",
+                          hover_color="#4a4548", text_color=C_TEXT,
+                          command=lambda: webbrowser.open("https://github.com/settings/applications/new")
+                          ).pack(pady=(0, 6))
+        else:
+            d.msg.configure(text="Kliknij przycisk - dostaniesz kod do wpisania na stronie GitHuba.")
+        d.go = ctk.CTkButton(d, text="Zaloguj przez GitHub", height=40, corner_radius=20, fg_color=C_ACCENT,
+                             hover_color=C_ACCENT_HOVER, text_color="#2a1f0c",
+                             font=ctk.CTkFont("Segoe UI", 14, "bold"), command=self.github_start)
+        d.go.pack(fill="x", padx=40, pady=(8, 6))
+        ctk.CTkButton(d, text="Anuluj", height=30, fg_color="transparent", hover_color="#2e2a2d", text_color=C_MUTED,
+                      command=self.close_github_dialog).pack()
+        d.protocol("WM_DELETE_WINDOW", self.close_github_dialog)
+        d.after(150, lambda: (d.lift(), d.focus_force()))
+
+    def github_start(self):
+        d = self.gh_dlg
+        cid = GITHUB_CLIENT_ID or self.settings.get("github_client_id", "")
+        if d.cid is not None:
+            cid = d.cid.get().strip()
+            if not cid:
+                d.msg.configure(text="Wklej Client ID z GitHuba.", text_color=C_DANGER)
+                return
+            self.settings["github_client_id"] = cid
+            save_json(SETTINGS_FILE, self.settings)
+        d.go.configure(state="disabled", text="Łączę z GitHubem...")
+        self.login_cancel = cancel = threading.Event()
+
+        def on_code(code, url):
+            self.q.put(("gh_code", (code, url)))
+
+        def work():
+            try:
+                self.q.put(("login_ok", github_device_login(cid, on_code, cancel=cancel)))
+            except Exception as e:
+                self.q.put(("login_err", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def github_show_code(self, code, url):
+        d = getattr(self, "gh_dlg", None)
+        if d is None or not d.winfo_exists():
+            return
+        self.clipboard_clear()
+        self.clipboard_append(code)
+        d.code.configure(text=code)
+        d.msg.configure(text="Kod jest skopiowany. Na stronie GitHuba wklej go (Ctrl+V) i zatwierdź - aplikacja "
+                             "sama dokończy logowanie.", text_color=C_MUTED)
+        d.go.configure(state="normal", text="Otwórz stronę GitHuba ponownie", command=lambda: webbrowser.open(url))
+        webbrowser.open(url)
+
+    def close_github_dialog(self):
+        ev = getattr(self, "login_cancel", None)
+        if ev is not None:
+            ev.set()
+        d = getattr(self, "gh_dlg", None)
+        if d is not None and d.winfo_exists():
+            d.destroy()
+        self.gh_dlg = None
 
     def open_login_dialog(self):
         old = getattr(self, "login_dlg", None)
@@ -3520,8 +3670,15 @@ class App(ctk.CTk):
                     self.set_status(self.ready_text())
                     messagebox.showinfo("Test połączenia", val)
                 elif kind == "login_ok":
+                    self.close_github_dialog()
                     self.apply_profile(val)
+                elif kind == "gh_code":
+                    self.github_show_code(*val)
                 elif kind == "login_err":
+                    g = getattr(self, "gh_dlg", None)
+                    if g is not None and g.winfo_exists():
+                        g.msg.configure(text="Logowanie nie powiodło się: " + val, text_color=C_DANGER)
+                        g.go.configure(state="normal", text="Spróbuj ponownie", command=self.github_start)
                     d = getattr(self, "login_dlg", None)
                     if d is not None and d.winfo_exists():
                         d.msg.configure(text="Logowanie nie powiodło się: " + val, text_color=C_DANGER)
