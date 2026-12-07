@@ -6,6 +6,7 @@ import queue
 import threading
 import subprocess
 import tempfile
+import shutil
 import socket
 import re
 import hashlib
@@ -26,10 +27,12 @@ import customtkinter as ctk
 from PIL import Image, ImageTk
 
 import local_ai
+import media_edit
+import models
 import ollama_ai
 
 APP_NAME = "Chicken AI"
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 CHANNEL = "beta"
 GITHUB_REPO = "cezary-lonski/chicken-ai"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -358,9 +361,7 @@ def gemini_generate(settings, contents, system, tools=None):
 
 
 def images_dir():
-    d = os.path.join(os.path.expanduser("~"), "Pictures", "ChickenAI")
-    os.makedirs(d, exist_ok=True)
-    return d
+    return local_ai.images_dir()  # podręczny folder aplikacji - na dysk użytkownika trafia dopiero przez "Pobierz"
 
 
 def gemini_image(settings, prompt):
@@ -470,13 +471,42 @@ def google_login(client_id, client_secret, timeout=180, open_browser=webbrowser.
             "picture": picture}
 
 
+ASSIST_SUFFIX = (
+    "\n\nTRYB SZCZEGÓŁOWY: każdy prompt ma 40-70 słów. Najważniejsze na początku: postać/obiekt i jej wygląd, "
+    "akcja i ruch; potem otoczenie, kompozycja kadru i ruch kamery, pora dnia i światło, paleta kolorów, "
+    "styl artystyczny, detale materiałów i atmosfera. Słowa kluczowe oddzielaj przecinkami. Słowo 'bird' dopisuj "
+    "TYLKO do kurczaków i innych ptaków, nigdy do przedmiotów, napisów ani kształtów. Zachowaj wszystkie "
+    "zasady powyżej (liczba linii, kolejność scen, spójny wygląd postaci, bez numerów i komentarzy)."
+)
+
+
 def gem_settings(s):
     return {**s, "api_key": s["keys"]["gemini"], "model": s["models"]["gemini"]}
 
 
+def img_b64(path, max_side=1024):
+    """Obrazek -> base64 JPEG (pomniejszony, żeby nie wysyłać megabajtów)."""
+    import base64
+    import io
+    from PIL import Image
+    im = Image.open(path).convert("RGB")
+    im.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=88)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
 def to_gemini(history):
-    return [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
-            for m in history]
+    out = []
+    for m in history:
+        parts = [{"text": m["content"]}]
+        for path in m.get("images", []):
+            try:
+                parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img_b64(path)}})
+            except Exception:
+                pass
+        out.append({"role": "user" if m["role"] == "user" else "model", "parts": parts})
+    return out
 
 
 def lower_schema(d):
@@ -589,13 +619,16 @@ def stream_text(s, history, system, status=None):
     p = s["provider"]
     if p == "ollama":
         try:
-            yield from ollama_ai.stream_chat(s["models"].get("ollama") or ollama_ai.DEFAULT_MODEL, history, system,
+            hist = [dict(m, images=[img_b64(x) for x in m["images"]]) if m.get("images") else m for m in history]
+            yield from ollama_ai.stream_chat(s["models"].get("ollama") or ollama_ai.DEFAULT_MODEL, hist, system,
                                              s["temperature"], s["max_tokens"], status)
         except ollama_ai.OllamaError as e:
             raise GeminiError(str(e))
     elif p == "claude":
+        history = [{"role": m["role"], "content": m["content"]} for m in history]
         yield from claude_stream_text(s, history, system)
     elif p == "openai":
+        history = [{"role": m["role"], "content": m["content"]} for m in history]
         yield from openai_stream_text(s, history, system)
     else:
         yield from gemini_stream_text(gem_settings(s), to_gemini(history), system)
@@ -878,10 +911,32 @@ class Bubble(ctk.CTkFrame):
         lbl.grid(row=1, column=0, sticky="nw", pady=(6, 0))
         target = self.video_path or path
         lbl.bind("<Button-1>", lambda e: os.startfile(target))
-        hint = "▶ Kliknij, aby obejrzeć film. Zapisano w: " if self.video_path else "Kliknij obrazek, aby otworzyć. Zapisano w: "
-        ctk.CTkLabel(self.col, text=hint + target, text_color=C_MUTED,
-                     font=ctk.CTkFont("Segoe UI", 11), anchor="w", justify="left",
-                     wraplength=420).grid(row=2, column=0, sticky="nw")
+        hint = "▶ Kliknij, aby obejrzeć film" if self.video_path else "Kliknij obrazek, aby go powiększyć"
+        row = ctk.CTkFrame(self.col, fg_color="transparent")
+        row.grid(row=2, column=0, sticky="nw", pady=(2, 0))
+        ctk.CTkButton(row, text="⬇ Pobierz" + (" film" if self.video_path else " obrazek"), width=120, height=26,
+                      corner_radius=13, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER, text_color="#2a1f0c",
+                      font=ctk.CTkFont("Segoe UI", 12, "bold"),
+                      command=lambda: self.download(target)).pack(side="left")
+        ctk.CTkLabel(row, text=hint, text_color=C_MUTED, font=ctk.CTkFont("Segoe UI", 11)).pack(side="left", padx=8)
+
+    def download(self, path):
+        """Zapisz jako... - pliki leżą w podręcznym folderze aplikacji, dopóki użytkownik ich nie pobierze."""
+        if not os.path.exists(path):
+            messagebox.showerror("Chicken AI", "Tego pliku już nie ma w folderze aplikacji.")
+            return
+        video = bool(self.video_path)
+        ext = os.path.splitext(path)[1].lower()
+        start = os.path.join(os.path.expanduser("~"), "Videos" if video else "Pictures")
+        dst = filedialog.asksaveasfilename(
+            title="Pobierz film" if video else "Pobierz obrazek", initialdir=start if os.path.isdir(start) else None,
+            initialfile=os.path.basename(path), defaultextension=ext,
+            filetypes=[("Film MP4", "*.mp4")] if video else [("Obrazek", "*" + ext)])
+        if dst:
+            try:
+                shutil.copyfile(path, dst)
+            except OSError as e:
+                messagebox.showerror("Chicken AI", f"Nie udało się zapisać pliku:\n{e}")
 
 
 class GameFrame(ctk.CTkFrame):
@@ -1038,6 +1093,75 @@ class GameFrame(ctk.CTkFrame):
         super().destroy()
 
 
+def open_kakao():
+    """Otwiera grę Kakao w osobnym oknie (Chrome/Edge w trybie aplikacji, inaczej domyślna przeglądarka)."""
+    path = asset("kakao.html")
+    from pathlib import Path
+    url = Path(path).resolve().as_uri()  # np. file:///D:/Chicken%20AI/... (spacje zakodowane)
+    for exe in (os.path.join(os.environ.get("ProgramFiles", ""), r"Google\Chrome\Application\chrome.exe"),
+                os.path.join(os.environ.get("ProgramFiles(x86)", ""), r"Google\Chrome\Application\chrome.exe"),
+                os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\Application\chrome.exe"),
+                os.path.join(os.environ.get("ProgramFiles(x86)", ""), r"Microsoft\Edge\Application\msedge.exe"),
+                os.path.join(os.environ.get("ProgramFiles", ""), r"Microsoft\Edge\Application\msedge.exe")):
+        if os.path.exists(exe):
+            try:
+                subprocess.Popen([exe, "--app=" + url, "--window-size=1100,800"])
+                return
+            except Exception:
+                pass
+    webbrowser.open(url)
+
+
+class KakaoCard(ctk.CTkFrame):
+    """Karta w czacie na czas kręcenia filmu: zamiast Kurczaka Łucznika - dłuższa gra karciana Kakao."""
+
+    def __init__(self, master):
+        super().__init__(master, fg_color=C_BUBBLE, corner_radius=18)
+        ctk.CTkLabel(self, text="🎴  Nudzi Ci się? Zagraj w Kakao!", font=ctk.CTkFont("Segoe UI", 16, "bold"),
+                     text_color=C_TEXT, anchor="w").pack(fill="x", padx=18, pady=(14, 2))
+        ctk.CTkLabel(self, text="Kakaowy salon gier z komputerem (Kakao, Koker, Kan i Wojna kakaowa) - starczy na cały film. "
+                                "Otworzy się w osobnym oknie; przycisk „Powiększ ekran” włącza pełny ekran.",
+                     font=ctk.CTkFont("Segoe UI", 12), text_color=C_MUTED, anchor="w", justify="left",
+                     wraplength=380).pack(fill="x", padx=18, pady=(0, 8))
+        ctk.CTkButton(self, text="▶  Graj w Kakao", height=36, corner_radius=18, fg_color=C_ACCENT,
+                      hover_color=C_ACCENT_HOVER, text_color="#2a1f0c", font=ctk.CTkFont("Segoe UI", 14, "bold"),
+                      command=open_kakao).pack(anchor="w", padx=18, pady=(0, 14))
+
+
+class _FilmDone(Exception):
+    """Wewnętrzny sygnał: film gotowy (path, thumb, scenes)."""
+
+
+class LengthPicker(ctk.CTkFrame):
+    """Dymek z wyborem długości filmu: każda opcja z opisem i szacowanym czasem liczenia."""
+    role = "tool"
+    LABELS = {1: "krótki klip, jedna scena", 2: "dwie sceny", 3: "krótka historia, 3 sceny",
+              4: "dłuższa historia, 4 sceny", 5: "najdłuższy, 5 scen"}
+
+    def __init__(self, master, studio, on_pick):
+        super().__init__(master, fg_color="transparent")
+        box = ctk.CTkFrame(self, fg_color=C_BUBBLE, corner_radius=18)
+        box.grid(row=0, column=0, sticky="w", padx=(58, 20))
+        ctk.CTkLabel(box, text="Jak długi ma być film?", font=ctk.CTkFont("Segoe UI", 15, "bold"),
+                     text_color=C_TEXT, anchor="w").grid(row=0, column=0, columnspan=2, sticky="w", padx=16,
+                                                         pady=(12, 6))
+        for k, n in enumerate(sorted(self.LABELS)):
+            sec = int(n * local_ai.SCENE_SECONDS)
+            est = local_ai.Job(studio, "film", parts=n).left()
+            tol = max(60, est * 0.2)
+            txt = f"{sec} s  ·  {self.LABELS[n]}\n{local_ai.fmt_left(est)} liczenia (±{max(1, round(tol / 60))} min)"
+            ctk.CTkButton(box, text=txt, width=250, height=52, corner_radius=14, fg_color="#3a363b",
+                          hover_color=C_SEL, text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 13), anchor="w",
+                          command=lambda n=n: on_pick(n)).grid(row=1 + k // 2, column=k % 2,
+                                                                padx=(16 if k % 2 == 0 else 4, 16), pady=4, sticky="w")
+        ctk.CTkLabel(box, text="Możesz też od razu napisać długość, np. „zrób film 8 sekund o smoku”.",
+                     font=ctk.CTkFont("Segoe UI", 11), text_color=C_MUTED, anchor="w"
+                     ).grid(row=4, column=0, columnspan=2, sticky="w", padx=16, pady=(4, 12))
+
+    def set_wrap(self, w):
+        pass
+
+
 class ThinkingBubble(ctk.CTkFrame):
     """Kręcąca się głowa kurczaka + animowane kropki."""
 
@@ -1053,9 +1177,21 @@ class ThinkingBubble(ctk.CTkFrame):
         self.head.grid(row=0, column=0, sticky="nw")
         self.lbl = ctk.CTkLabel(
             self, text=text, fg_color=C_BUBBLE, text_color=C_MUTED, corner_radius=18,
-            font=ctk.CTkFont("Segoe UI", 14, slant="italic"), padx=18, pady=10, width=200, anchor="w")
+            font=ctk.CTkFont("Segoe UI", 14, slant="italic"), padx=18, pady=10, width=260, anchor="w")
         self.lbl.grid(row=0, column=1, sticky="nw", padx=8)
+        self.sub = ctk.CTkLabel(self, text="", text_color=C_MUTED, font=ctk.CTkFont("Segoe UI", 12), anchor="w")
         self.tick()
+
+    def set(self, text, sub=""):
+        """Zmienia opis (np. 'Kurczak maluje tło') i drugą linijkę (szacowany czas)."""
+        if text and text != self.text:
+            self.text = text
+            self.lbl.configure(text=text + "." * ((self.i // 8) % 4))
+        if sub:
+            self.sub.configure(text=sub)
+            self.sub.grid(row=1, column=1, sticky="nw", padx=26, pady=(2, 0))
+        else:
+            self.sub.grid_remove()
 
     def tick(self):
         if not self.alive:
@@ -1121,7 +1257,10 @@ class App(ctk.CTk):
         self.active_tool = None
         self.video_mode = False
         self.live_status = False
+        self.film = None  # film kręcony w tle (można w tym czasie rozmawiać w innych czatach)
         self.studio = local_ai.Studio(self.settings.get("studio_dir") or local_ai.DEFAULT_STUDIO)
+        local_ai.MEDIA_DIR = os.path.join(self.studio.dir, "media")
+        self.apply_models()
 
         self.load_profile_icon()
         self.build_ui()
@@ -1130,6 +1269,7 @@ class App(ctk.CTk):
         self.set_status(self.ready_text() if self.has_key() else "Brak klucza API")
         self.after(40, self.poll)
         self.after(600, self.ask_about_key)
+        self.after(1500, self.check_unfinished)
         self.after(2500, lambda: threading.Thread(target=self.update_worker, daemon=True).start())
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -1231,6 +1371,24 @@ class App(ctk.CTk):
                                             command=self.pick_model)
         self.model_menu.grid(row=0, column=3, padx=8)
         ctk.CTkFrame(top, height=2, fg_color="#2a2629").grid(row=1, column=0, columnspan=5, sticky="ew", pady=(10, 0))
+        # pasek filmu kręconego w tle
+        self.film_bar = ctk.CTkFrame(top, fg_color="#332d24", corner_radius=14)
+        self.film_bar.grid_columnconfigure(0, weight=1)
+        self.film_head = ctk.CTkLabel(self.film_bar, text="", font=ctk.CTkFont("Segoe UI", 14, "bold"),
+                                      text_color=C_TEXT, anchor="w")
+        self.film_head.grid(row=0, column=0, sticky="w", padx=(14, 6), pady=(8, 0))
+        self.film_sub = ctk.CTkLabel(self.film_bar, text="", font=ctk.CTkFont("Segoe UI", 12), text_color=C_MUTED,
+                                     anchor="w")
+        self.film_sub.grid(row=1, column=0, sticky="w", padx=(14, 6), pady=(0, 8))
+        bkw = dict(height=30, corner_radius=15, font=ctk.CTkFont("Segoe UI", 12, "bold"))
+        ctk.CTkButton(self.film_bar, text="🎴 Kakao", width=90, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                      text_color="#2a1f0c", command=open_kakao, **bkw).grid(row=0, column=1, rowspan=2, padx=4)
+        self.film_show = ctk.CTkButton(self.film_bar, text="Pokaż", width=70, fg_color="#3a363b",
+                                       hover_color="#4a4548", text_color=C_TEXT, command=self.show_film_chat, **bkw)
+        self.film_show.grid(row=0, column=2, rowspan=2, padx=4)
+        self.film_stop = ctk.CTkButton(self.film_bar, text="■ Zatrzymaj", width=100, fg_color="#c0443a",
+                                       hover_color="#d4574c", text_color="#ffffff", command=self.stop_film, **bkw)
+        self.film_stop.grid(row=0, column=3, rowspan=2, padx=(4, 10))
 
         # pasek aktualizacji (ukryty do czasu znalezienia nowej wersji)
         self.upd_bar = ctk.CTkFrame(main, fg_color=C_SEL, corner_radius=12)
@@ -1256,10 +1414,17 @@ class App(ctk.CTk):
 
         inp = ctk.CTkFrame(main, fg_color=C_INPUT, corner_radius=30, height=62)
         inp.grid(row=3, column=0, sticky="ew", pady=(8, 22))
-        inp.grid_columnconfigure(0, weight=1)
+        inp.grid_columnconfigure(1, weight=1)
+        self.attachments = []
+        self.edit_mode = False
+        self.add_btn = ctk.CTkButton(inp, text="+", width=46, height=46, corner_radius=23, fg_color="#3a363b",
+                                     hover_color="#4a4548", text_color=C_TEXT,
+                                     font=ctk.CTkFont("Segoe UI", 22, "bold"), command=self.pick_files)
+        self.add_btn.grid(row=0, column=0, padx=(10, 0), pady=8)
         self.entry = ctk.CTkEntry(inp, height=46, border_width=0,
                                   fg_color="transparent", text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 16))
-        self.entry.grid(row=0, column=0, sticky="ew", padx=(22, 8), pady=8)
+        self.entry.grid(row=0, column=1, sticky="ew", padx=(8, 8), pady=8)
+        self.att_row = ctk.CTkFrame(inp, fg_color="transparent")
         self.entry.bind("<Return>", lambda e: self.send())
         self.ph = ctk.CTkLabel(inp, text="Napisz wiadomość...", text_color="#8a8389", fg_color="transparent",
                                font=ctk.CTkFont("Segoe UI", 16))
@@ -1269,15 +1434,19 @@ class App(ctk.CTk):
         self.img_btn = ctk.CTkButton(inp, text="Obraz", width=76, height=46, corner_radius=23, fg_color="#3a363b",
                                      hover_color="#4a4548", text_color=C_TEXT,
                                      font=ctk.CTkFont("Segoe UI", 14, "bold"), command=self.toggle_image_mode)
-        self.img_btn.grid(row=0, column=1, padx=(0, 6), pady=8)
+        self.img_btn.grid(row=0, column=2, padx=(0, 6), pady=8)
         self.vid_btn = ctk.CTkButton(inp, text="Film", width=70, height=46, corner_radius=23, fg_color="#3a363b",
                                      hover_color="#4a4548", text_color=C_TEXT,
                                      font=ctk.CTkFont("Segoe UI", 14, "bold"), command=self.toggle_video_mode)
-        self.vid_btn.grid(row=0, column=2, padx=(0, 6), pady=8)
+        self.vid_btn.grid(row=0, column=3, padx=(0, 6), pady=8)
+        self.edit_btn = ctk.CTkButton(inp, text="Edytuj", width=78, height=46, corner_radius=23, fg_color="#3a363b",
+                                      hover_color="#4a4548", text_color=C_TEXT,
+                                      font=ctk.CTkFont("Segoe UI", 14, "bold"), command=self.toggle_edit_mode)
+        self.edit_btn.grid(row=0, column=4, padx=(0, 6), pady=8)
         self.btn = ctk.CTkButton(inp, text="➤", width=54, height=46, corner_radius=23, fg_color=C_ACCENT,
                                  hover_color=C_ACCENT_HOVER, text_color="#2a1f0c",
                                  font=ctk.CTkFont("Segoe UI", 20, "bold"), command=self.send)
-        self.btn.grid(row=0, column=3, padx=(0, 8), pady=8)
+        self.btn.grid(row=0, column=5, padx=(0, 8), pady=8)
         self.input_frame = inp
         self.gen_id = 0
         self.tl = threading.local()
@@ -1538,6 +1707,7 @@ class App(ctk.CTk):
         if self.studio.dir != self.settings["studio_dir"] and not self.busy:
             self.studio.stop()
             self.studio = local_ai.Studio(self.settings["studio_dir"])
+            local_ai.MEDIA_DIR = os.path.join(self.studio.dir, "media")
         self.refresh_model_menu()
         self.set_status("Zapisano ustawienia" if self.has_key() else "Brak klucza API")
         self.after(2500, lambda: self.set_status(self.ready_text() if self.has_key() and not self.busy else self.status_lbl.cget("text")))
@@ -1750,6 +1920,8 @@ class App(ctk.CTk):
         self.image_mode = (not self.image_mode) if value is None else value
         if self.image_mode and self.video_mode:
             self.toggle_video_mode(False)
+        if self.image_mode and getattr(self, "edit_mode", False):
+            self.toggle_edit_mode(False)
         self.img_btn.configure(fg_color=C_ACCENT if self.image_mode else "#3a363b",
                                text_color="#2a1f0c" if self.image_mode else C_TEXT)
         self.update_ph_text()
@@ -1758,11 +1930,84 @@ class App(ctk.CTk):
         self.video_mode = (not self.video_mode) if value is None else value
         if self.video_mode and self.image_mode:
             self.toggle_image_mode(False)
+        if self.video_mode and getattr(self, "edit_mode", False):
+            self.toggle_edit_mode(False)
         self.vid_btn.configure(fg_color=C_ACCENT if self.video_mode else "#3a363b",
                                text_color="#2a1f0c" if self.video_mode else C_TEXT)
         self.update_ph_text()
 
+    def toggle_edit_mode(self, value=None):
+        self.edit_mode = (not self.edit_mode) if value is None else value
+        if self.edit_mode:
+            if self.image_mode:
+                self.toggle_image_mode(False)
+            if self.video_mode:
+                self.toggle_video_mode(False)
+        self.edit_btn.configure(fg_color=C_ACCENT if self.edit_mode else "#3a363b",
+                                text_color="#2a1f0c" if self.edit_mode else C_TEXT)
+        self.update_ph_text()
+        if self.edit_mode and not any(media_edit.kind_of(p) in ("video", "image") for p in self.attachments):
+            self.pick_files(only_media=True)
+
+    # ---------- załączniki ----------
+    def pick_files(self, only_media=False):
+        types = [("Filmy", " ".join("*" + e for e in media_edit.VIDEO_EXT)),
+                 ("Obrazki", " ".join("*" + e for e in media_edit.IMAGE_EXT))]
+        if not only_media:
+            types.append(("Tekst i kod", " ".join("*" + e for e in media_edit.TEXT_EXT)))
+        types.append(("Wszystkie pliki", "*.*"))
+        start = local_ai.media_dir("filmy") if only_media else os.path.expanduser("~")
+        paths = filedialog.askopenfilenames(title="Dodaj plik do wiadomości", filetypes=types,
+                                            initialdir=start if os.path.isdir(start) else None)
+        for path in paths or ():
+            if media_edit.kind_of(path) == "other":
+                self.add_bubble("assistant", f"Nie umiem jeszcze otworzyć pliku {os.path.basename(path)} - "
+                                             "dodaj film, obrazek albo plik tekstowy/kod.")
+                continue
+            if path not in self.attachments:
+                self.attachments.append(path)
+        if any(media_edit.kind_of(p) == "video" for p in self.attachments) and not self.edit_mode:
+            self.toggle_edit_mode(True)  # film w załączniku = tryb Edytuj film
+        self.render_attachments()
+
+    def render_attachments(self):
+        for w in self.att_row.winfo_children():
+            w.destroy()
+        if not self.attachments:
+            self.att_row.grid_forget()
+            self.update_ph_text()
+            return
+        icons = {"video": "🎬", "image": "🖼", "text": "📄"}
+        for path in self.attachments:
+            chip = ctk.CTkFrame(self.att_row, fg_color="#3a363b", corner_radius=12)
+            chip.pack(side="left", padx=(0, 6))
+            name = os.path.basename(path)
+            name = name if len(name) <= 34 else name[:31] + "…"
+            ctk.CTkLabel(chip, text=f"{icons.get(media_edit.kind_of(path), '📎')} {name}", text_color=C_TEXT,
+                         font=ctk.CTkFont("Segoe UI", 12)).pack(side="left", padx=(10, 2), pady=3)
+            ctk.CTkButton(chip, text="✕", width=22, height=22, corner_radius=11, fg_color="transparent",
+                          hover_color="#4a4548", text_color=C_MUTED,
+                          command=lambda p=path: self.remove_attachment(p)).pack(side="left", padx=(0, 4))
+        self.att_row.grid(row=1, column=0, columnspan=6, sticky="w", padx=16, pady=(0, 8))
+        self.update_ph_text()
+
+    def remove_attachment(self, path):
+        if path in self.attachments:
+            self.attachments.remove(path)
+        self.render_attachments()
+
     def update_ph_text(self):
+        if getattr(self, "edit_mode", False):
+            has_vid = any(media_edit.kind_of(p) == "video" for p in self.attachments)
+            has_img = any(media_edit.kind_of(p) == "image" for p in self.attachments)
+            if has_vid:
+                txt = "np. zrób z tego anime · dograj 3 sceny · podmień scenę 2: ... · napis „tekst” złoty"
+            elif has_img:
+                txt = "np. przerób na akwarelę · ożyw go: wiatr i chmury · napis „tekst” na górze"
+            else:
+                txt = "Dodaj film albo obrazek (+), potem napisz, co zmienić"
+            self.ph.configure(text=txt)
+            return
         if self.video_mode:
             txt = "Opisz film albo sceny: scena 1 | scena 2 | scena 3"
         elif self.image_mode:
@@ -1778,7 +2023,7 @@ class App(ctk.CTk):
         if show != self._ph_on:
             self._ph_on = show
             if show:
-                self.ph.place(x=28, rely=0.5, anchor="w")
+                self.ph.place(in_=self.entry, x=8, rely=0.5, anchor="w")
             else:
                 self.ph.place_forget()
 
@@ -2078,6 +2323,168 @@ class App(ctk.CTk):
         self.kurnik.grid_columnconfigure((0, 1), weight=1, uniform="k")
         return outer
 
+    # ---------- karta graficzna i modele ----------
+    def apply_models(self):
+        ck = self.settings.get("image_ckpt") or local_ai.CHECKPOINT
+        if ck not in models.installed_checkpoints(self.studio.dir):
+            ck = local_ai.CHECKPOINT
+        local_ai.IMAGE_CKPT = ck
+        local_ai.IMAGE_XL = any(m["id"] == ck and m.get("xl") for m in models.CATALOG)
+        if "gpu" not in self.settings:  # pierwszy start: automatyczny skan karty
+            g = models.detect_gpu()
+            self.settings["gpu"] = {"name": g[0], "vram": g[1], "auto": True} if g else {"name": "brak NVIDIA", "vram": 0}
+            save_json(SETTINGS_FILE, self.settings)
+
+    def open_models(self):
+        w = getattr(self, "models_win", None)
+        if w is not None and w.winfo_exists():
+            w.focus()
+            return
+        w = ctk.CTkToplevel(self)
+        self.models_win = w
+        w.title("Karta i modele - Chicken AI")
+        w.geometry("780x680")
+        w.configure(fg_color=C_MAIN)
+        w.after(200, w.focus)
+        w.grid_columnconfigure(0, weight=1)
+        w.grid_rowconfigure(1, weight=1)
+        top = ctk.CTkFrame(w, fg_color=C_BUBBLE, corner_radius=14)
+        top.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 6))
+        top.grid_columnconfigure(0, weight=1)
+        self.mw_gpu = ctk.CTkLabel(top, text="", font=ctk.CTkFont("Segoe UI", 15, "bold"), text_color=C_TEXT, anchor="w")
+        self.mw_gpu.grid(row=0, column=0, sticky="w", padx=14, pady=(10, 0))
+        self.mw_status = ctk.CTkLabel(top, text="", font=ctk.CTkFont("Segoe UI", 12), text_color=C_MUTED, anchor="w")
+        self.mw_status.grid(row=1, column=0, sticky="w", padx=14, pady=(0, 10))
+        ctk.CTkButton(top, text="🔍 Skanuj", width=90, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                      text_color="#2a1f0c", command=self.scan_gpu).grid(row=0, column=1, rowspan=2, padx=6)
+        menu = ctk.CTkOptionMenu(top, values=[x[0] for x in models.GPU_PRESETS], width=240, fg_color="#3a363b",
+                                 button_color="#4a4548", command=self.pick_gpu)
+        menu.set("Wybierz kartę ręcznie")
+        menu.grid(row=0, column=2, rowspan=2, padx=(0, 12))
+        self.mw_list = ctk.CTkScrollableFrame(w, fg_color="transparent")
+        self.mw_list.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 10))
+        self.mw_list.grid_columnconfigure(0, weight=1)
+        self.render_models()
+
+    def scan_gpu(self):
+        g = models.detect_gpu()
+        self.settings["gpu"] = {"name": g[0], "vram": g[1], "auto": True} if g else {"name": "brak NVIDIA", "vram": 0}
+        save_json(SETTINGS_FILE, self.settings)
+        self.mw_status.configure(text="Zeskanowano kartę." if g else "Nie znalazłem karty NVIDIA - wybierz ręcznie.")
+        self.render_models()
+
+    def pick_gpu(self, label):
+        vram = dict(models.GPU_PRESETS)[label]
+        self.settings["gpu"] = {"name": label.split(" (")[0] + " (ręcznie)", "vram": vram}
+        save_json(SETTINGS_FILE, self.settings)
+        self.render_models()
+
+    def render_models(self):
+        gpu = self.settings.get("gpu") or {"name": "?", "vram": 0}
+        vram = gpu.get("vram", 0)
+        self.mw_gpu.configure(text=f"Karta: {gpu['name']} · {vram} GB VRAM")
+        for x in self.mw_list.winfo_children():
+            x.destroy()
+        chat_have = models.installed_chat()
+        ck_have = models.installed_checkpoints(self.studio.dir)
+        cur = {"chat": self.settings["models"].get("ollama") or ollama_ai.DEFAULT_MODEL,
+               "image": local_ai.IMAGE_CKPT, "video": "animatediff-sd15"}
+        r = 0
+        for kind, title in (("chat", "💬 Czat (Ollama, lokalnie)"), ("image", "🖼 Obrazki (Stable Diffusion)"),
+                            ("video", "🎬 Filmy")):
+            ctk.CTkLabel(self.mw_list, text=title, font=ctk.CTkFont("Segoe UI", 17, "bold"), text_color=C_TEXT,
+                         anchor="w").grid(row=r, column=0, sticky="w", padx=6, pady=(12, 2))
+            r += 1
+            best = models.best_for(kind, vram)
+            for m in [x for x in models.CATALOG if x["kind"] == kind]:
+                have = (m["id"] in chat_have) if kind == "chat" else (m["id"] in ck_have) if kind == "image" else True
+                using = m["id"] == cur[kind]
+                fits = m["vram"] <= vram
+                card = ctk.CTkFrame(self.mw_list, fg_color="#332d24" if using else C_BUBBLE, corner_radius=12)
+                card.grid(row=r, column=0, sticky="ew", padx=6, pady=4)
+                card.grid_columnconfigure(0, weight=1)
+                tags = ("  ★ polecany" if best and best["id"] == m["id"] else "") + \
+                       ("  ✓ zainstalowany" if have else f"  ⬇ {m['size']}") + \
+                       ("" if fits else f"  ⚠ potrzebuje {m['vram']} GB")
+                ctk.CTkLabel(card, text=m["name"] + tags, font=ctk.CTkFont("Segoe UI", 14, "bold"),
+                             text_color=C_TEXT if fits else C_MUTED, anchor="w").grid(row=0, column=0, sticky="w",
+                                                                                     padx=12, pady=(8, 0))
+                ctk.CTkLabel(card, text="➕ " + m["plus"] + "\n➖ " + m["minus"], font=ctk.CTkFont("Segoe UI", 12),
+                             text_color=C_MUTED, anchor="w", justify="left", wraplength=540
+                             ).grid(row=1, column=0, sticky="w", padx=12, pady=(0, 8))
+                if using:
+                    txt, cmd = "W użyciu", None
+                elif kind == "video":
+                    txt, cmd = "—", None
+                elif have:
+                    txt, cmd = "Używaj", (lambda m=m: self.use_model(m))
+                elif kind == "image" and not m.get("url"):
+                    txt, cmd = "Brak pliku", None
+                else:
+                    txt, cmd = "Pobierz i używaj", (lambda m=m: self.download_model(m))
+                ctk.CTkButton(card, text=txt, width=130, state="normal" if cmd else "disabled",
+                              fg_color=C_ACCENT if cmd else "#3a363b", hover_color=C_ACCENT_HOVER,
+                              text_color="#2a1f0c" if cmd else C_MUTED, command=cmd
+                              ).grid(row=0, column=1, rowspan=2, padx=12)
+                r += 1
+        ctk.CTkLabel(self.mw_list, text="Większe modele wideo potrzebują 12-24 GB VRAM - na mniejszych kartach kurczak "
+                     "zostaje przy AnimateDiff. Model czatu działa, gdy dostawcą jest Ollama, i pisze prompty do "
+                     "obrazków i filmów.", font=ctk.CTkFont("Segoe UI", 11), text_color=C_MUTED,
+                     anchor="w", wraplength=700, justify="left").grid(row=r, column=0, sticky="w", padx=8, pady=8)
+
+    def use_model(self, m):
+        if m["kind"] == "chat":
+            self.settings["models"]["ollama"] = m["id"]
+        elif m["kind"] == "image":
+            self.settings["image_ckpt"] = m["id"]
+        save_json(SETTINGS_FILE, self.settings)
+        self.apply_models()
+        self.refresh_model_menu()
+        self.mw_status.configure(text=f"Teraz używam: {m['name']}")
+        self.render_models()
+
+    def download_model(self, m):
+        if getattr(self, "mw_busy", False):
+            return
+        self.mw_busy = True
+        prog = {"t": f"Pobieram {m['name']} ({m['size']})...", "done": None}
+
+        def work():
+            try:
+                if m["kind"] == "chat":
+                    ollama_ai.ensure_running()
+                    ollama_ai.ensure_model(m["id"], status=lambda v: prog.__setitem__(
+                        "t", f"{m['name']}: " + (v[0] if isinstance(v, tuple) else str(v))))
+                else:
+                    dst = os.path.join(self.studio.comfy, "models", "checkpoints", m["id"])
+                    models.download(m["url"], dst, progress=lambda f: prog.__setitem__(
+                        "t", f"Pobieram {m['name']}: {f * 100:.0f}%"))
+                prog["done"] = "ok"
+            except Exception as e:
+                prog["done"] = f"Nie udało się pobrać: {e}"
+
+        def tick():
+            if not self.models_win.winfo_exists():
+                self.mw_busy = prog["done"] is None
+                return
+            self.mw_status.configure(text=prog["t"])
+            if prog["done"] is None:
+                return self.after(400, tick)
+            self.mw_busy = False
+            if prog["done"] == "ok":
+                self.use_model(m)
+            else:
+                self.mw_status.configure(text=prog["done"])
+        threading.Thread(target=work, daemon=True).start()
+        tick()
+
+    def toggle_assist(self):
+        self.settings["assist_prompts"] = not self.settings.get("assist_prompts")
+        save_json(SETTINGS_FILE, self.settings)
+        self.set_status("Wspomaganie promptów przez Gemini: " + ("włączone ✨" if self.settings["assist_prompts"]
+                                                                 else "wyłączone"))
+        self.refresh_kurnik()
+
     def refresh_kurnik(self):
         for w in self.kurnik.winfo_children():
             w.destroy()
@@ -2088,6 +2495,26 @@ class App(ctk.CTk):
                      "Zdobywaj XP rozmawiając, rysując, używając agenta i strzelając w mini grze.",
                      text_color=C_MUTED, font=ctk.CTkFont("Segoe UI", 13), anchor="w", justify="left",
                      wraplength=620).grid(row=r, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        r += 1
+        ctk.CTkLabel(self.kurnik, text="Studio kurczaka", font=head, text_color=C_TEXT, anchor="w"
+                     ).grid(row=r, column=0, columnspan=2, sticky="w", pady=(14, 2))
+        r += 1
+        on = bool(self.settings.get("assist_prompts"))
+        has_gem = bool(self.settings["keys"].get("gemini"))
+        desc = ("Zanim kurczak zacznie rysować albo kręcić film, Gemini pisze dla niego szczegółowy prompt: postać, "
+                "akcję, kadr, ruch kamery, światło i styl. Lepsze obrazki i filmy, ale zużywa limit Gemini.")
+        if not has_gem:
+            desc += " Wymaga klucza Gemini (Ustawienia)."
+        self.kcard(self.kurnik, "✨ Wspomagaj prompty (Gemini)", desc,
+                   ("Wyłącz" if on else "Włącz") if has_gem else "Dodaj klucz Gemini", True,
+                   self.toggle_assist if has_gem else (lambda: self.show_page("settings")), active=on
+                   ).grid(row=r, column=0, sticky="nsew", padx=6, pady=6)
+        gpu = self.settings.get("gpu") or {}
+        self.kcard(self.kurnik, "🖥 Karta i modele",
+                   f"Karta: {gpu.get('name', 'nie sprawdzona')} ({gpu.get('vram', '?')} GB). Kurczak dobiera modele do "
+                   "czatu, obrazków i filmów pod Twoją kartę - z plusami i minusami. Możesz je zmieniać.",
+                   "Wybierz modele", True, self.open_models
+                   ).grid(row=r, column=1, sticky="nsew", padx=6, pady=6)
         r += 1
         ctk.CTkLabel(self.kurnik, text="Osobowości kurczaków", font=head, text_color=C_TEXT, anchor="w"
                      ).grid(row=r, column=0, columnspan=2, sticky="w", pady=(14, 2))
@@ -2123,9 +2550,9 @@ class App(ctk.CTk):
         img, size = load_img("logo_t.png", height=46)
         return GameFrame(parent, img.resize(size, Image.LANCZOS), on_kill=lambda: self.add_xp(1))
 
-    def show_game(self):
+    def show_game(self, kakao=False):
         self.remove_game()
-        self.game = self.make_game(self.chat)
+        self.game = KakaoCard(self.chat) if kakao else self.make_game(self.chat)
         self.game.grid(row=len(self.bubbles) + 1, column=0, sticky="w", padx=(58, 0), pady=6)
         self.scroll_end()
 
@@ -2158,6 +2585,8 @@ class App(ctk.CTk):
     # ---------- wysyłanie ----------
     def send(self):
         text = self.entry.get().strip()
+        if self.attachments or self.edit_mode:
+            return self.send_with_files(text)
         if not text:
             return
         want_image = "video" if self.video_mode else self.image_mode
@@ -2165,7 +2594,7 @@ class App(ctk.CTk):
             want_image, text = True, text[7:].strip()
         elif text.lower().startswith("/film "):
             want_image, text = "video", text[6:].strip()
-        local = bool(want_image)  # obrazki i filmy zawsze lokalnie
+        local = bool(want_image) or local_ai.detect_media(text)[0] is not None  # obrazki i filmy zawsze lokalnie
         if not local and not self.has_key():
             self.add_bubble("assistant", no_key_msg(self.settings["provider"]))
             self.show_page("settings")
@@ -2179,19 +2608,190 @@ class App(ctk.CTk):
             return
         self.start_send(text, want_image)
 
-    def start_send(self, text, want_image):
+    def send_with_files(self, text):
+        atts = list(self.attachments)
+        kinds = {p: media_edit.kind_of(p) for p in atts}
+        vids = [p for p in atts if kinds[p] == "video"]
+        imgs = [p for p in atts if kinds[p] == "image"]
+        txts = [p for p in atts if kinds[p] == "text"]
+        low = text.lower()
+        edit_words = re.search(r"przer[oó]b|zmie[nń]|o[zż]yw|animuj|zr[oó]b\s+z\s+(tego|niego|niej)|w\s+styl|styl\w*\s+|"
+                               r"dogra|dodaj\s+\w*\s*scen|podmie|popraw|na\s+(anime|kresk|akwarel|minecraft|pixel)",
+                               low)
+        want_edit = bool(vids) or bool(imgs and (self.edit_mode or self.image_mode or self.video_mode or edit_words
+                                                 or media_edit.is_title_request(text)
+                                                 or local_ai.detect_media(text)[0]))
+        animate = bool(imgs and not vids and (self.video_mode or re.search(r"o[zż]yw|animuj|film|rusz|poruszaj", low)))
+        if self.edit_mode and not (vids or imgs):
+            self.add_bubble("assistant", "Tryb Edytuj: dodaj najpierw film albo obrazek przyciskiem +.")
+            self.pick_files(only_media=True)
+            return
+        if want_edit and not text:
+            self.add_bubble("assistant", "Napisz, co mam zmienić - np. „zrób z tego anime”, „dograj 3 sceny z "
+                                         "fajerwerkami na końcu”, „podmień scenę 2: zamek nocą” albo „ożyw obrazek”.")
+            return
+        if want_edit and self.film:
+            self.add_bubble("assistant", "Kurczak kręci już coś w tle - poczekaj, aż skończy (pasek u góry).")
+            return
+        if not text and not atts:
+            return
+        self.entry.delete(0, "end")
+        self.attachments = []
+        self.render_attachments()
+        self.toggle_image_mode(False)
+        self.toggle_video_mode(False)
+        self.toggle_edit_mode(False)
+        shown = (text + "\n" if text else "") + "📎 " + ", ".join(os.path.basename(p) for p in atts)
+        if want_edit:
+            chat = self.current
+            msg = {"role": "user", "content": shown, "image": imgs[0] if imgs and not vids else None}
+            chat["messages"].append(msg)
+            if not chat["title"]:
+                chat["title"] = (text or "Edycja")[:40]
+                self.title_lbl.configure(text=chat["title"])
+            if chat not in self.chats:
+                self.chats.append(chat)
+            self.add_bubble("user", shown, msg["image"])
+            save_json(CHATS_FILE, self.chats)
+            self.start_edit(chat, text, vids[0] if vids else None, imgs[0] if imgs else None, animate)
+            return
+        api = text or "Zobacz dodane pliki."
+        for path in txts:
+            try:
+                api += f"\n\n[Plik: {os.path.basename(path)}]\n```\n{media_edit.read_text(path)}\n```"
+            except OSError as e:
+                api += f"\n\n[Plik: {os.path.basename(path)} - nie udało się odczytać: {e}]"
+        extra = {"api": api}
+        if imgs:
+            extra["images"] = imgs
+            extra["image"] = imgs[0]
+            if self.settings["provider"] not in ("gemini", "ollama"):
+                extra["api"] += "\n\n(Dodano obrazek, ale ten dostawca w Chicken AI go nie widzi.)"
+        if not self.has_key():
+            self.add_bubble("assistant", no_key_msg(self.settings["provider"]))
+            self.show_page("settings")
+            return
+        if self.busy:
+            self.queue.append((shown, False, extra))
+            self.set_status(f"W kolejce: {len(self.queue)}")
+            return
+        self.start_send(shown, False, extra)
+
+    def start_edit(self, chat, text, video, image, animate):
+        if media_edit.is_title_request(text):
+            what, label = "dodaje napis", ("✅ Film gotowy!" if video else "✅ Obrazek gotowy!")
+        elif video:
+            op = media_edit.parse_edit(text)
+            what = {"restyle": "przerabia styl filmu", "append": f"dogrywa sceny ({op[2] if op[0] == 'append' else ''})",
+                    "replace": f"kręci od nowa scenę {op[1] if op[0] == 'replace' else ''}"}[op[0]]
+            label = "✅ Film gotowy!"
+        else:
+            what = "ożywia obrazek" if animate else "przerabia obrazek"
+            label = "✅ Film gotowy!" if animate else "✅ Obrazek gotowy!"
+        note = (f"Kurczak {what}. To może trochę potrwać, bądź cierpliwy! 🎬\n"
+                "Postęp widać na pasku u góry - w tym czasie możesz rozmawiać w innym czacie albo zagrać w Kakao.")
+        chat["messages"].append({"role": "tool", "content": note})
+        if self.current is chat:
+            self.add_bubble("assistant", note)
+        film = {"chat": chat, "cancel": False, "t": time.time(), "n": 1, "done_label": label}
+        self.film = film
+        self.film_head.configure(text="🎬 Kurczak " + what)
+        self.film_sub.configure(text="")
+        self.film_stop.configure(text="■ Zatrzymaj", command=self.stop_film, fg_color="#c0443a",
+                                 hover_color="#d4574c")
+        self.film_show.configure(text="Pokaż", command=self.show_film_chat)
+        self.film_bar.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(8, 0))
+        settings = dict(self.settings)
+        threading.Thread(target=self.edit_worker, args=(film, text, video, image, animate, settings),
+                         daemon=True).start()
+
+    def sd_style(self, settings, text, status):
+        lines = self.to_sd_prompts(settings, media_edit.RESTYLE_PROMPT, text, 1, status)
+        return local_ai.fix_prompt(lines[0]) if lines else text
+
+    def edit_worker(self, film, text, video, image, animate, settings):
+        status = lambda v: self.q.put(("film_status", (film, v)))
+        cancel = lambda: film["cancel"]
+        st = self.studio
+        local_ai.keep_awake(True)
+        try:
+            if media_edit.is_title_request(text):  # napisy: ffmpeg, kilka sekund, bez karty graficznej
+                status(("Kurczak dopisuje napis", ""))
+                out, thumb, titles = media_edit.add_titles(st, video or image, text)
+                path = out if video else None
+                cap = "Gotowe! Dodałem napis" + ("y" if len(titles) > 1 else "") + ":\n" + "\n".join(
+                    f"• „{t['text'].replace(chr(10), ' / ')}”" for t in titles)
+                self.q.put(("film_end", (film, "ok", (path, thumb, cap))))
+                return
+            if video:
+                op = media_edit.parse_edit(text)
+                if op[0] == "restyle":
+                    status(("Kurczak czyta, jak ma wyglądać film", ""))
+                    prompt = self.sd_style(settings, text, status)
+                    path, thumb, extra = media_edit.restyle_video(st, video, prompt, media_edit.strength(text),
+                                                                  cancel, status)
+                    cap = f"Gotowe! Przerobiłem film{extra}.\n\nNowy wygląd: {prompt}"
+                elif op[0] == "append":
+                    _, where, n = op
+                    status(("Kurczak pisze scenariusz nowych scen", ""))
+                    scenes = local_ai.fit_scenes(self.to_sd_prompts(settings, local_ai.SCENE_PROMPT, text, n, status), n)
+                    scenes = [local_ai.fix_prompt(x) for x in scenes] or [text] * n
+                    path, thumb = media_edit.append_scenes(st, video, scenes, where, cancel, status)
+                    cap = (f"Gotowe! Dograłem scen: {len(scenes)} " +
+                           ("na początku filmu." if where == "start" else "na końcu filmu.") + "\n\nNowe sceny:\n" +
+                           "\n".join(f"{i}. {x}" for i, x in enumerate(scenes, 1)))
+                else:
+                    k = op[1]
+                    desc = text.split(":", 1)[1].strip() if ":" in text else text
+                    status(("Kurczak pisze nową scenę", ""))
+                    lines = self.to_sd_prompts(settings, local_ai.SCENE_PROMPT, desc, 1, status)
+                    scene = local_ai.fix_prompt(lines[0]) if lines else desc
+                    path, thumb = media_edit.replace_scene(st, video, k, scene, cancel, status)
+                    cap = f"Gotowe! Podmieniłem scenę {k}.\n\nNowa scena: {scene}"
+            else:
+                status(("Kurczak ogląda obrazek", ""))
+                prompt = self.sd_style(settings, text, status)
+                if animate:
+                    sec = local_ai.parse_seconds(text)
+                    n = local_ai.scenes_for_seconds(sec) if sec else 1
+                    path, thumb = media_edit.animate_image(st, image, prompt, n, cancel=cancel, status=status)
+                    cap = f"Gotowe! Ożywiłem obrazek ({int(n * local_ai.SCENE_SECONDS)} s).\n\nRuch i wygląd: {prompt}"
+                else:
+                    thumb = media_edit.restyle_image(st, image, prompt, media_edit.strength(text), cancel, status)
+                    path = None
+                    cap = f"Gotowe! Przerobiłem obrazek.\n\nNowy wygląd: {prompt}"
+            self.q.put(("film_end", (film, "ok", (path, thumb, cap))))
+        except local_ai.Cancelled:
+            self.q.put(("film_end", (film, "stop", "Zatrzymano edycję.")))
+        except Exception as e:
+            self.q.put(("film_end", (film, "error", str(e) if isinstance(e, local_ai.LocalError) else f"Błąd: {e}")))
+        finally:
+            local_ai.keep_awake(False)
+
+    def start_send(self, text, want_image, extra=None):
         chat = self.current
         tool = self.active_tool
+        gen_text = text
+        if not want_image and not (tool and tool.get("template")):
+            kind, desc = local_ai.detect_media(text)  # "narysuj kota", "zrób film o smoku" bez klikania przycisku
+            if kind:
+                want_image, gen_text = ("video" if kind == "video" else True), desc
         msg = {"role": "user", "content": text}
         if tool and not want_image and tool.get("template"):
             msg["api"] = tool["template"].format(text)
+        if extra:
+            msg.update(extra)
         chat["messages"].append(msg)
         if not chat["title"]:
             chat["title"] = text[:40] + ("…" if len(text) > 40 else "")
             self.title_lbl.configure(text=chat["title"])
         if chat not in self.chats:
             self.chats.append(chat)
-        self.add_bubble("user", text)
+        self.add_bubble("user", text, msg.get("image"))
+        if want_image == "video":
+            save_json(CHATS_FILE, self.chats)
+            self.request_film(chat, gen_text, text)
+            return
         self.busy = True
         self.set_input(False)
         self.btn_state(True)
@@ -2203,29 +2803,27 @@ class App(ctk.CTk):
         self.live_status = False
         settings = dict(self.settings)
         settings["prompt"] = self.effective_prompt()
-        if want_image == "video":
-            self.show_thinking("Kurczak kręci film")
-            self.show_game()
-            self.set_status("Kręcę film... (zagraj w Kurczaka Łucznika!)")
-            threading.Thread(target=self.generate_video, args=(text, settings, self.gen_id), daemon=True).start()
-            return
         if want_image:
             self.show_thinking("Kurczak rysuje")
             self.show_game()
             self.set_status("Rysuję... (zagraj w Kurczaka Łucznika!)")
-            threading.Thread(target=self.generate_image, args=(text, settings, self.gen_id), daemon=True).start()
+            threading.Thread(target=self.generate_image, args=(gen_text, settings, self.gen_id), daemon=True).start()
             return
         agent = settings["agent"]
         self.show_thinking("Agent pracuje" if agent else "Kurczak myśli")
         self.set_status("Agent pracuje..." if agent else "Myślę...")
         history = []
+        vision = settings["provider"] in ("gemini", "ollama")
         for m in chat["messages"][-24:]:
             if m["role"] in ("user", "assistant") and m["content"]:
                 content = m.get("api", m["content"])
+                imgs = [x for x in m.get("images", []) if os.path.exists(x)] if vision else []
                 if history and history[-1]["role"] == m["role"]:
                     history[-1]["content"] += "\n" + content
+                    if imgs:
+                        history[-1].setdefault("images", []).extend(imgs)
                 else:
-                    history.append({"role": m["role"], "content": content})
+                    history.append({"role": m["role"], "content": content, **({"images": imgs} if imgs else {})})
         while history and history[0]["role"] != "user":
             history.pop(0)
         threading.Thread(target=self.generate, args=(history, settings, self.gen_id), daemon=True).start()
@@ -2240,7 +2838,8 @@ class App(ctk.CTk):
         if not self.busy:
             return
         self.gen_id += 1  # stary wątek przerwie się przy następnym zdarzeniu
-        threading.Thread(target=self.studio.interrupt, daemon=True).start()
+        if not self.film:  # Zatrzymaj w czacie nie przerywa filmu kręconego w tle
+            threading.Thread(target=self.studio.interrupt, daemon=True).start()
         ev = getattr(self, "pending_confirm", None)
         if ev:
             ev[1]["ok"] = False
@@ -2257,8 +2856,8 @@ class App(ctk.CTk):
         self.set_input(True)
         self.btn_state(False)
         if self.queue:
-            qt, qi = self.queue.pop(0)
-            self.after(250, lambda qt=qt, qi=qi: self.start_send(qt, qi))
+            qt, qi, *qx = self.queue.pop(0)
+            self.after(250, lambda qt=qt, qi=qi, qx=qx: self.start_send(qt, qi, *qx))
 
     def hide_game_if_any(self):
         try:
@@ -2306,10 +2905,26 @@ class App(ctk.CTk):
     def to_sd_prompts(self, settings, template, text, n, status=None):
         """Opis po polsku -> angielskie prompty SD. Najpierw Ollama (lokalnie), potem klucz API, na końcu bez zmian."""
         prompt = template.format(text=text, n=n)
-        if ollama_ai.available():
+        if settings.get("assist_prompts") and settings["keys"].get("gemini"):
+            # Kurnik: "Wspomagaj prompty" - szczegółowy prompt pisze Gemini, Ollama zostaje jako zapas
             try:
                 if status:
-                    status("Ollama pisze opis dla Stable Diffusion...")
+                    status(("✨ Gemini pisze szczegółowy prompt", ""))
+                st = dict(settings, provider="gemini", temperature=0.8, max_tokens=4096)
+                ask = prompt + ASSIST_SUFFIX
+                for attempt in (1, 2):  # Gemini czasem skleja sceny w jedną linię - wtedy jeszcze raz, dobitniej
+                    lines = local_ai.clean_lines("".join(stream_text(st, [{"role": "user", "content": ask}], "")))
+                    if lines and n == 1:  # jeden prompt, który Gemini zawinął w kilka linii
+                        return [local_ai.fix_prompt(" ".join(lines))]
+                    if lines and len(lines) >= n:
+                        return [local_ai.fix_prompt(x) for x in lines]
+                    ask = (prompt + ASSIST_SUFFIX + f"\n\nWAŻNE: zwróć DOKŁADNIE {n} linii - każda scena w osobnej "
+                           f"linii (oddzielone znakiem nowej linii), nic więcej.")
+                dbg(f"local: Gemini dał {len(lines)} linii zamiast {n}")
+            except Exception as e:
+                dbg(f"local: Gemini nie napisał promptu, biorę Ollamę: {e}")
+        if ollama_ai.available():
+            try:
                 model = settings["models"].get("ollama") or ollama_ai.DEFAULT_MODEL
                 lines = local_ai.clean_lines(ollama_ai.ask(model, prompt, status=status))
                 if lines:
@@ -2331,40 +2946,238 @@ class App(ctk.CTk):
                 self.q.put(("status", text))
         return status
 
-    def generate_video(self, text, settings, gid):
-        self.tl.gid = gid
-        status = self.local_status(gid)
+    # ---------- film w tle ----------
+    def request_film(self, chat, desc, original):
+        if self.film:
+            msg = ("Kurczak kręci już jeden film - poczekaj, aż skończy, albo zatrzymaj go na pasku u góry. "
+                   "W międzyczasie możesz spokojnie rozmawiać.")
+            self.add_bubble("assistant", msg)
+            chat["messages"].append({"role": "assistant", "content": msg})
+            save_json(CHATS_FILE, self.chats)
+            return
+        kind, clean = local_ai.detect_media(desc)
+        if kind == "video" and clean.strip():  # tryb Film + "zrób film: ..." - komenda nie trafia do sceny
+            desc = clean
+        parts = local_ai.split_parts(desc)
+        if len(parts) > 1:
+            return self.start_film(chat, desc, len(parts))
+        sec = local_ai.parse_seconds(original)
+        if sec:
+            return self.start_film(chat, local_ai.strip_seconds(desc), local_ai.scenes_for_seconds(sec))
+        holder = {}
+
+        def pick(n):
+            picker = holder.get("w")
+            if picker is not None:
+                if picker in self.bubbles:
+                    self.bubbles.remove(picker)
+                if picker.winfo_exists():
+                    picker.destroy()
+            label = f"{int(n * local_ai.SCENE_SECONDS)} s"
+            chat["messages"].append({"role": "user", "content": label})
+            if self.current is chat:
+                self.add_bubble("user", label)
+            self.start_film(chat, desc, n)
+        picker = LengthPicker(self.chat, self.studio, pick)
+        holder["w"] = picker
+        picker.grid(row=len(self.bubbles), column=0, sticky="ew", pady=6, padx=(0, 10))
+        self.bubbles.append(picker)
+        self.scroll_end()
+
+    def start_film(self, chat, desc, n, resume=None):
+        if self.film:
+            return
+        left_n = n - (resume or {}).get("done", 0)
+        est = local_ai.Job(self.studio, "film", parts=max(1, left_n)).left()
+        head = (f"Kurczak dokańcza przerwany film (zostało scen: {left_n} z {n}). " if resume else
+                f"Kurczak kręci film ({int(n * local_ai.SCENE_SECONDS)} s, scen: {n}). ")
+        note = (head + "To może trochę potrwać, bądź cierpliwy! 🎬\n"
+                f"Szacowany czas: {local_ai.fmt_left(est)}. Postęp widać na pasku u góry - w tym czasie możesz "
+                f"rozmawiać w innym czacie (Nowy czat) albo zagrać w Kakao.")
+        chat["messages"].append({"role": "tool", "content": note})
+        if self.current is chat:
+            self.add_bubble("assistant", note)
+        if chat not in self.chats:
+            self.chats.append(chat)
+        save_json(CHATS_FILE, self.chats)
+        film = {"chat": chat, "cancel": False, "t": time.time(), "n": n}
+        self.film = film
+        self.film_head.configure(text="🎬 Kurczak kręci film")
+        self.film_sub.configure(text=local_ai.fmt_left(est) + " do końca")
+        self.film_stop.configure(text="■ Zatrzymaj", command=self.stop_film, fg_color="#c0443a",
+                                 hover_color="#d4574c")
+        self.film_show.configure(text="Pokaż", command=self.show_film_chat)
+        self.film_bar.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(8, 0))
+        settings = dict(self.settings)
+        settings["prompt"] = self.effective_prompt()
+        threading.Thread(target=self.film_worker, args=(desc, n, settings, film, resume), daemon=True).start()
+
+    def film_worker(self, desc, n, settings, film, resume=None):
+        status = lambda v: self.q.put(("film_status", (film, v)))
+        local_ai.keep_awake(True)  # komputer nie zaśnie w trakcie filmu
         try:
-            parts = local_ai.split_parts(text)
-            n = len(parts) if len(parts) > 1 else 3
-            status("Film: układam sceny...")
-            scenes = self.to_sd_prompts(settings, local_ai.SCENE_PROMPT, " | ".join(parts), n, status)
+            if resume:
+                scenes = resume["scenes"]
+                path, thumb = local_ai.make_local_film(self.studio, scenes, cancel=lambda: film["cancel"],
+                                                       status=status, resume=resume)
+                raise _FilmDone(path, thumb, scenes)
+            parts = local_ai.split_parts(desc)
+            job = local_ai.Job(self.studio, "film", parts=n, status=status)
+            job.enter("llm")
+            if len(parts) > 8 and settings.get("assist_prompts") and settings["keys"].get("gemini"):
+                scenes = []  # Gemini dopracowuje długą listę paczkami po 8 scen
+                for i in range(0, len(parts), 8):
+                    ch = parts[i:i + 8]
+                    got = self.to_sd_prompts(settings, local_ai.SCENE_PROMPT, " | ".join(ch), len(ch), status)
+                    scenes += got if len(got) == len(ch) else [local_ai.fix_prompt(x) for x in ch]
+            elif len(parts) > 8:  # długa lista scen: Gemma by jej nie zmieściła, sceny idą prosto do SD
+                scenes = [local_ai.fix_prompt(x) for x in parts]
+            else:
+                scenes = self.to_sd_prompts(settings, local_ai.SCENE_PROMPT, " | ".join(parts), n, status)
             if len(parts) > 1 and len(scenes) != len(parts):
                 scenes = scenes[:len(parts)] if len(scenes) > len(parts) else []
+            scenes = local_ai.fit_scenes(scenes, n)  # nadmiarowe linie (samo tło) dołączamy do scen zamiast kręcić puste
             if not scenes:
-                scenes = parts  # bez klucza: opisy idą wprost (SD rozumie najlepiej po angielsku)
-            path, thumb = local_ai.make_local_film(self.studio, scenes, cancel=lambda: gid != self.gen_id,
-                                                   status=status)
-            mins = int(time.time() - self.t_start) // 60
-            caption = (f"Gotowe! Film z {len(scenes)} " + ("scen" if len(scenes) != 1 else "sceny") +
-                       f" (liczyłem ok. {max(1, mins)} min).\n\nSceny:\n" +
-                       "\n".join(f"{i}. {s}" for i, s in enumerate(scenes, 1)))
-            self.emit(("video", (path, thumb, caption)))
-        except (Stopped, local_ai.Cancelled):
-            return
-        except local_ai.LocalError as e:
-            self.emit(("error", str(e)))
+                scenes = parts[:n] if len(parts) > 1 else [desc] * n
+            path, thumb = local_ai.make_local_film(self.studio, scenes, cancel=lambda: film["cancel"],
+                                                   status=status, job=job,
+                                                   meta={"chat_id": film["chat"].get("id")})
+            raise _FilmDone(path, thumb, scenes)
+        except _FilmDone as d:
+            path, thumb, scenes = d.args
+            mins = max(1, int(time.time() - film["t"]) // 60)
+            caption = (f"Gotowe! Film {int(len(scenes) * local_ai.SCENE_SECONDS)} s, scen: {len(scenes)} "
+                       f"(liczyłem ok. {mins} min).\n\nSceny:\n" +
+                       "\n".join(f"{i}. {x}" for i, x in enumerate(scenes, 1)))
+            self.q.put(("film_end", (film, "ok", (path, thumb, caption))))
+        except local_ai.Cancelled:
+            self.q.put(("film_end", (film, "stop", "Zatrzymano kręcenie filmu.")))
         except Exception as e:
-            self.emit(("error", f"Błąd: {e}"))
-        self.emit(("done", None))
+            self.q.put(("film_end", (film, "error", str(e) if isinstance(e, local_ai.LocalError) else f"Błąd: {e}")))
+        finally:
+            local_ai.keep_awake(False)
+
+    # ---------- przerwany film (uśpienie, reset sterownika, zamknięta aplikacja) ----------
+    def check_unfinished(self):
+        if self.film:
+            return
+        busy = self.studio_busy_run()  # film liczony właśnie w innym oknie Chicken AI - to nie jest przerwany
+        rec = local_ai.load_unfinished(self.studio, skip=(busy,) if busy else ())
+        if not rec:
+            return
+        n_all = len(local_ai.load_unfinished_all(self.studio)) - (1 if busy else 0)
+        n, done = len(rec["scenes"]), rec["done"]
+        est = local_ai.Job(self.studio, "film", parts=max(1, n - done)).left()
+        more = f" (+{n_all - 1} innych)" if n_all > 1 else ""
+        self.film_head.configure(text=f"⏸ Przerwany film: gotowe {done} z {n} scen{more}")
+        self.film_sub.configure(text=f"Dokończ od sceny {done + 1} ({local_ai.fmt_left(est)}) "
+                                     f"albo sklej to, co już jest ({int(done * local_ai.SCENE_SECONDS)} s).")
+        self.film_show.configure(text="▶ Dokończ", command=lambda: self.resume_film(rec))
+        self.film_stop.configure(text="Sklej gotowe", command=lambda: self.join_saved_film(rec),
+                                 fg_color="#3a363b", hover_color="#4a4548")
+        self.film_bar.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(8, 0))
+
+    def studio_busy_run(self):
+        """run_id filmu, który ComfyUI liczy teraz (np. z innego okna), albo None."""
+        try:
+            with urllib.request.urlopen(local_ai.BASE + "/queue", timeout=2) as r:
+                q = json.loads(r.read().decode("utf-8"))
+            for item in q.get("queue_running", []) + q.get("queue_pending", []):
+                for node in item[2].values():
+                    m = re.match(r"chicken_film_(\d{8}_\d{6})_", str(node.get("inputs", {}).get("filename_prefix", "")))
+                    if m:
+                        return m.group(1)
+        except Exception:
+            pass
+        return None
+
+    def film_chat_for(self, rec):
+        cid = (rec.get("meta") or {}).get("chat_id")
+        chat = next((c for c in self.chats if cid and c.get("id") == cid), None)
+        if chat is None:
+            chat = {"id": int(time.time() * 1000), "title": "Przerwany film", "messages": []}
+            self.chats.append(chat)
+        return chat
+
+    def resume_film(self, rec):
+        if self.film or self.busy:
+            return
+        chat = self.film_chat_for(rec)
+        self.open_chat(chat)
+        self.start_film(chat, "", len(rec["scenes"]), resume=rec)
+
+    def join_saved_film(self, rec):
+        if self.film:
+            return
+        chat = self.film_chat_for(rec)
+        film = {"chat": chat, "cancel": False, "t": time.time(), "n": len(rec["scenes"])}
+        self.film = film
+        self.film_head.configure(text="🎬 Kurczak skleja gotowe sceny...")
+        self.film_sub.configure(text="")
+
+        def work():
+            try:
+                path, thumb, done = local_ai.join_saved(self.studio, rec)
+                cap = (f"Gotowe! Skleiłem przerwany film: {done} z {len(rec['scenes'])} scen "
+                       f"({int(done * local_ai.SCENE_SECONDS)} s).")
+                self.q.put(("film_end", (film, "ok", (path, thumb, cap))))
+            except Exception as e:
+                self.q.put(("film_end", (film, "error", str(e))))
+        threading.Thread(target=work, daemon=True).start()
+
+    def stop_film(self):
+        if self.film and not self.film["cancel"]:
+            self.film["cancel"] = True
+            self.film_head.configure(text="Zatrzymuję film...")
+            threading.Thread(target=self.studio.interrupt, daemon=True).start()
+
+    def show_film_chat(self):
+        chat = (self.film or {}).get("chat") or getattr(self, "film_done_chat", None)
+        if chat is not None and not self.busy:
+            self.open_chat(chat)
+
+    def hide_film_bar(self):
+        self.film_bar.grid_remove()
+        self.film_done_chat = None
+        self.after(300, self.check_unfinished)  # następny przerwany film, jeśli jest
+
+    def on_film_end(self, film, kind, val):
+        chat = film["chat"]
+        self.film = None
+        if kind == "ok":
+            path, thumb, caption = val
+            chat["messages"].append({"role": "assistant", "content": caption, "image": thumb, "video": path})
+            if self.current is chat:
+                self.add_bubble("assistant", caption, thumb, path)
+            self.add_xp(25)
+            head, sub = film.get("done_label", "✅ Film gotowy!"), "Kliknij Pokaż, aby go obejrzeć w czacie."
+        else:
+            chat["messages"].append({"role": "assistant", "content": val})
+            if self.current is chat:
+                self.add_bubble("assistant", val)
+            head, sub = ("Film zatrzymany", "") if kind == "stop" else ("Film się nie udał", val[:120])
+        save_json(CHATS_FILE, self.chats)
+        self.film_done_chat = chat
+        self.film_head.configure(text=head)
+        self.film_sub.configure(text=sub)
+        self.film_stop.configure(text="✕ Zamknij", command=self.hide_film_bar, fg_color="#3a363b",
+                                 hover_color="#4a4548")
+        self.film_show.configure(text="Pokaż", command=self.show_film_chat)
+        if self.current is chat:
+            self.after(8000, lambda: None if self.film else self.hide_film_bar())
 
     def generate_image(self, prompt, settings, gid):
         self.tl.gid = gid
         try:
             status = self.local_status(gid)
+            job = local_ai.Job(self.studio, "image", status=status)
+            job.enter("llm")
             sd = (self.to_sd_prompts(settings, local_ai.IMAGE_PROMPT, prompt, 1, status) or [prompt])[0]
-            path = local_ai.make_local_image(self.studio, sd, cancel=lambda: gid != self.gen_id, status=status)
-            self.emit(("image", (path, "Proszę, oto Twój obrazek! (narysowany lokalnie)")))
+            path = local_ai.make_local_image(self.studio, sd, cancel=lambda: gid != self.gen_id, status=status,
+                                             job=job)
+            secs = int(time.time() - self.t_start)
+            self.emit(("image", (path, f"Proszę, oto Twój obrazek! (narysowany lokalnie w {secs} s)\n\n"
+                                       f"Opis dla Stable Diffusion: {sd}")))
         except (Stopped, local_ai.Cancelled):
             return
         except local_ai.LocalError as e:
@@ -2525,9 +3338,20 @@ class App(ctk.CTk):
                     self.add_bubble("assistant", caption, path)
                     self.current["messages"].append({"role": "assistant", "content": caption, "image": path})
                     self.add_xp(15)
+                elif kind == "film_status":
+                    film, v = val
+                    if film is self.film:
+                        head, sub = v if isinstance(v, tuple) else (v, "")
+                        self.film_head.configure(text="🎬 " + head)
+                        self.film_sub.configure(text=sub)
+                elif kind == "film_end":
+                    self.on_film_end(*val)
                 elif kind == "status":
                     self.live_status = True
-                    self.set_status(val)
+                    head, sub = val if isinstance(val, tuple) else (val, "")
+                    self.set_status(f"{head} · {sub}" if sub else head)
+                    if self.thinking:
+                        self.thinking.set(head, sub)
                 elif kind == "video":
                     path, thumb, caption = val
                     self.clear_thinking()
@@ -2559,8 +3383,8 @@ class App(ctk.CTk):
                     self.set_status(self.ready_text())
                     self.set_input(True)
                     if self.queue:
-                        qt, qi = self.queue.pop(0)
-                        self.after(250, lambda qt=qt, qi=qi: self.start_send(qt, qi))
+                        qt, qi, *qx = self.queue.pop(0)
+                        self.after(250, lambda qt=qt, qi=qi, qx=qx: self.start_send(qt, qi, *qx))
                 elif kind == "conn":
                     self.set_status(self.ready_text())
                     messagebox.showinfo("Test połączenia", val)

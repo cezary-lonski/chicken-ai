@@ -1,0 +1,1798 @@
+<!DOCTYPE html>
+<html lang="pl"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kakao</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;700;800&display=swap">
+<style>
+/* VOICE: wesoły kakaowy salon gier dla kolegów.
+   IDEA: stolik obity kakaowym suknem, na którym leżą talie trzech gier.
+   PICTURE: sam stół z kartami; w menu wybór gry to trzy "talie".
+   COLOUR and TYPE: ciemne kakao, różowa pianka, złote akcenty; Fredoka + Nunito.
+   LAYOUT: jedna kolumna; menu -> graj/praca/sklep/zasady; gra -> przeciwnik u góry, stół, twoje karty. */
+:root{
+  --bg:#24140e; --felt:#3b2317; --felt-2:#2e1a11; --line:#5d3b2a;
+  --accent:#ff93ad; --accent-ink:#3a1220; --gold:#f4c34f;
+  --text:#f7e9dc; --muted:#c9ab98; --ok:#8fd19e;
+  --f-disp:'Fredoka',system-ui,sans-serif; --f-body:'Nunito',system-ui,sans-serif;
+  --cw:54px;
+  --face:#fbf3e7; --ink:#2a1710; --red:#c7302d; --b1:#7a3b4c; --b2:#5d2a39; --bd:#fbf3e7; --deco:"☕";
+  color-scheme:dark;
+}
+@media (min-width:640px){ :root{ --cw:70px } }
+.sk-cocoa{--face:#fbf3e7;--ink:#2a1710;--red:#c7302d;--b1:#7a3b4c;--b2:#5d2a39;--bd:#fbf3e7;--deco:"☕"}
+.sk-chicken{--face:#fff1a8;--ink:#4a2a00;--red:#d4380d;--b1:#f2a93b;--b2:#e48a1e;--bd:#fff1a8;--deco:"🐔"}
+.sk-mint{--face:#e6fbf1;--ink:#0f3d3a;--red:#d6455d;--b1:#2aa198;--b2:#1b7f78;--bd:#e6fbf1;--deco:"🌿"}
+.sk-berry{--face:#fff0f3;--ink:#5a1630;--red:#d81b60;--b1:#ff6f91;--b2:#e0457b;--bd:#fff0f3;--deco:"🍓"}
+.sk-night{--face:#14172b;--ink:#7df9ff;--red:#ff4fd8;--b1:#1a1f3d;--b2:#0e1126;--bd:#7df9ff;--deco:"✦"}
+.sk-gold{--face:#f6d77a;--ink:#3a2600;--red:#8b1a1a;--b1:#d4a62a;--b2:#a97f12;--bd:#fff0b8;--deco:"♛"}
+.sk-lava{--face:#2b0f0c;--ink:#ffb347;--red:#ff5a36;--b1:#5b1a10;--b2:#8a2a14;--bd:#ff7a3c;--deco:"🔥"}
+
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{
+  margin:0;background:var(--bg) radial-gradient(120% 80% at 50% 0%, #4a2d1e 0%, var(--bg) 70%) no-repeat;
+  color:var(--text); font:500 16px/1.45 var(--f-body);
+  padding-top:calc(20px + env(safe-area-inset-top,0px));padding-bottom:calc(32px + env(safe-area-inset-bottom,0px));
+  padding-left:max(16px, env(safe-area-inset-left, 0px));
+  padding-right:max(16px, env(safe-area-inset-right, 0px));
+  min-height:100vh;overflow-x:clip;
+}
+#app{max-width:720px;margin:0 auto}
+h1,h2,h3{font-family:var(--f-disp);margin:0;text-wrap:balance}
+h2.scr{font-size:1.7rem;font-weight:600;margin:4px 0 10px}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+[hidden]{display:none!important}
+
+.brand{text-align:center;padding:22px 0 14px}
+.brand h1{font-size:clamp(3.2rem,16vw,5.2rem);font-weight:700;letter-spacing:.01em;color:var(--accent);line-height:1}
+.brand p{margin:10px auto 0;max-width:34ch;color:var(--muted)}
+.menu-actions{display:grid;gap:14px;margin-top:8px}
+.btn{
+  border:2px solid var(--line);background:var(--felt);border-radius:12px;
+  padding:12px 18px;font-weight:800;min-height:48px;transition:transform .08s, background .15s;
+}
+.btn:hover:not(:disabled){background:#4a2d1e}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-size:1.1rem}
+.btn.primary:hover:not(:disabled){background:#ffa6bb}
+.panel{background:var(--felt-2);border:2px solid var(--line);border-radius:16px;padding:16px;display:grid;gap:12px}
+.panel h2{font-size:1.15rem;font-weight:600}
+.profile{display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:end}
+.profile .rating{font:700 2.6rem/1 var(--f-disp);color:var(--gold)}
+.profile .tier{font:600 1.05rem var(--f-disp);color:var(--accent)}
+.profile .lbl{color:var(--muted);font-size:.85rem;font-weight:700}
+.profile .coins{font:700 1.6rem/1 var(--f-disp);text-align:right}
+.profile .wl{color:var(--muted);font-size:.9rem;text-align:right}
+
+/* duże menu */
+.bigmenu{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.big{display:grid;gap:4px;justify-items:start;text-align:left;padding:16px;border-radius:16px;min-height:96px;border:2px solid var(--line);background:var(--felt)}
+.big b{font:600 1.45rem/1.1 var(--f-disp)}
+.big span{color:var(--muted);font-size:.9rem;font-weight:700}
+.big.play{grid-column:1/-1;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);min-height:110px}
+.big.play b{font-size:2rem}
+.big.play span{color:#6b2a3c}
+.big:hover{filter:brightness(1.08)}
+
+/* wybór gry */
+.games{display:grid;gap:12px}
+.gcard{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;text-align:left;padding:14px;border-radius:16px;border:2px solid var(--line);background:var(--felt)}
+.gcard:hover{border-color:var(--gold)}
+.gcard b{font:600 1.35rem/1.1 var(--f-disp);display:block}
+.gcard span{color:var(--muted);font-size:.92rem}
+.gcard .fan{--cw:40px;display:flex;width:92px;justify-content:center}
+.gcard .fan .card{margin-left:-20px}
+.gcard .fan .card:first-child{margin-left:0}
+.gcard .fan .card:nth-child(1){transform:rotate(-12deg)}
+.gcard .fan .card:nth-child(3){transform:rotate(12deg)}
+
+.seg{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.seg .btn{padding:8px 2px;min-height:44px;font-size:.92rem}
+.seg .btn[aria-pressed="true"]{background:var(--gold);border-color:var(--gold);color:#2a1710}
+.join{display:flex;gap:10px}
+.join input{
+  flex:1;min-width:0;font:700 1.3rem var(--f-disp);letter-spacing:.3em;text-transform:uppercase;text-align:center;
+  background:var(--bg);color:var(--text);border:2px solid var(--line);border-radius:12px;padding:8px 10px;
+}
+.note{margin:0;color:var(--muted);font-size:.9rem}
+
+/* zasady */
+.rulebox{background:var(--felt-2);border:2px solid var(--line);border-radius:16px;padding:6px 18px 14px;margin-top:12px}
+.rulebox h3{font-size:1.25rem;font-weight:600;margin:12px 0 8px;color:var(--accent)}
+.rulebox ul,.rulebox ol{margin:0 0 8px;padding-left:1.2em;display:grid;gap:6px}
+.rulebox b{color:var(--gold)}
+.rulebox p{margin:0 0 8px}
+
+/* praca i sklep */
+.jobs{display:grid;gap:10px;margin-top:12px}
+.job{background:var(--felt-2);border:2px solid var(--line);border-radius:16px;padding:12px;display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center}
+.job b{font:600 1.1rem var(--f-disp)}
+.job span{color:var(--muted);font-size:.9rem}
+.job .btn{min-height:42px;padding:6px 14px;font-size:.92rem}
+.job.locked{opacity:.6}
+.job.active{border-color:var(--gold)}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+.tabs .btn{min-height:40px;padding:6px 12px;font-size:.92rem}
+.tabs .btn[aria-pressed="true"]{background:var(--gold);border-color:var(--gold);color:#2a1710}
+.skins{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+.skin{background:var(--felt-2);border:2px solid var(--line);border-radius:16px;padding:12px;display:grid;gap:8px;justify-items:center;text-align:center;align-content:start}
+.skin .prev{--cw:38px;display:flex;gap:5px;align-items:center}
+.skin .prev .back{width:var(--cw)}
+.skin .prev .back::after{font-size:calc(var(--cw)*.4)}
+.skin .info{display:grid;gap:2px}
+.skin .info b{font:600 1.1rem var(--f-disp)}
+.skin .info span{color:var(--muted);font-size:.9rem}
+.skin .btn{width:100%;min-height:42px;padding:6px 8px;font-size:.9rem}
+.skin.cur{border-color:var(--gold)}
+
+/* gra */
+.bar{display:flex;align-items:center;gap:10px;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap}
+.bar .btn{min-height:40px;padding:6px 12px}
+.chip-row{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.code-chip{font:600 1rem var(--f-disp);letter-spacing:.1em;background:var(--felt-2);border:2px solid var(--line);border-radius:10px;padding:5px 10px;display:flex;align-items:center;gap:8px}
+.code-chip.gold{color:var(--gold);letter-spacing:.02em}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted)}
+.dot.on{background:var(--ok)}
+.waitbox{text-align:center;background:var(--felt-2);border:2px solid var(--line);border-radius:16px;padding:28px 16px;display:grid;gap:12px;justify-items:center}
+.bigcode{font:700 clamp(2.6rem,14vw,4rem) var(--f-disp);letter-spacing:.25em;color:var(--gold);padding-left:.25em}
+.felt{background:var(--felt);border:2px solid var(--line);border-radius:20px;padding:14px 12px;display:grid;gap:14px}
+.opp{display:grid;gap:6px;justify-items:center}
+.who{font:600 .95rem var(--f-disp);color:var(--muted);text-align:center}
+.who b{color:var(--text)}
+.backs{display:flex;justify-content:center;min-height:calc(var(--cw)*1.05)}
+.backs .back{width:calc(var(--cw)*.62);margin-left:calc(var(--cw)*-.34)}
+.backs .back:first-child{margin-left:0}
+.backs .back::after{font-size:calc(var(--cw)*.26)}
+.back{
+  position:relative;aspect-ratio:5/7;border-radius:8px;border:2px solid var(--bd);width:var(--cw);
+  background-image:var(--backimg,repeating-linear-gradient(45deg,var(--b1) 0 6px,var(--b2) 6px 12px));
+  background-size:cover;background-position:center;
+  box-shadow:0 2px 0 rgba(0,0,0,.35);
+}
+.back::after{content:var(--deco);position:absolute;inset:0;display:grid;place-items:center;line-height:1;font-size:calc(var(--cw)*.4)}
+.piles{display:flex;justify-content:center;align-items:center;gap:22px}
+.pile{display:grid;gap:6px;justify-items:center}
+.pile small{color:var(--muted);font-weight:700}
+.deck{background:none;border:0;padding:0;position:relative}
+.deck .back{transition:transform .12s}
+.deck:disabled{cursor:default}
+.deck:not(:disabled):hover .back{transform:translateY(-3px)}
+.chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;min-height:32px;align-items:center}
+.chip{font:600 .95rem var(--f-disp);background:var(--bg);border:2px solid var(--line);border-radius:999px;padding:3px 12px}
+.chip.warn{border-color:var(--accent);color:var(--accent)}
+.chip.gold{border-color:var(--gold);color:var(--gold)}
+.chip.red{color:#ff8c88}
+.msg{text-align:center;color:var(--muted);min-height:1.5em;font-weight:700}
+.turn{text-align:center;font:600 1.15rem var(--f-disp)}
+.turn.mine{color:var(--gold)}
+.hand{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding-top:10px;min-height:calc(var(--cw)*1.4 + 10px)}
+
+.card{
+  width:var(--cw);aspect-ratio:5/7;position:relative;border-radius:8px;border:2px solid var(--bd);padding:0;flex:none;
+  background:var(--face);color:var(--ink);box-shadow:0 2px 0 rgba(0,0,0,.35);
+  font-family:var(--f-disp);transition:transform .12s, opacity .15s, box-shadow .12s;
+}
+.card.red{color:var(--red)}
+.card .tl{position:absolute;left:3px;top:1px;display:grid;justify-items:center;line-height:1}
+.card .tl b{font-size:calc(var(--cw)*.3);font-weight:700}
+.card .tl i{font-style:normal;font-size:calc(var(--cw)*.24)}
+.card .mid{position:absolute;right:4px;bottom:2px;font-size:calc(var(--cw)*.5);line-height:1}
+.card::after{content:var(--deco);position:absolute;left:3px;bottom:2px;font-size:calc(var(--cw)*.24);line-height:1;color:var(--ink);opacity:.85}
+button.card:not(:disabled):hover{transform:translateY(-4px)}
+.card.sel{transform:translateY(-14px);box-shadow:0 0 0 3px var(--gold),0 6px 0 rgba(0,0,0,.3)}
+.card.dim{opacity:.38}
+.card.best{box-shadow:0 0 0 3px var(--gold),0 2px 0 rgba(0,0,0,.35)}
+.card.top{box-shadow:0 0 0 3px var(--bg),0 0 0 5px var(--line);transform:rotate(var(--rot,0deg))}
+@keyframes flyMe{from{transform:translateY(200px) scale(1.2) rotate(-16deg);opacity:.15}55%{opacity:1}to{transform:rotate(var(--rot,0deg))}}
+@keyframes flyOpp{from{transform:translateY(-200px) scale(.75) rotate(18deg);opacity:.15}55%{opacity:1}to{transform:rotate(var(--rot,0deg))}}
+@keyframes dealIn{from{transform:translateY(-150px) scale(.6);opacity:0}to{transform:none;opacity:1}}
+@keyframes dealOpp{from{transform:translateY(90px) scale(1.35);opacity:0}to{transform:none;opacity:1}}
+@keyframes pop{from{transform:scale(.4) rotate(-10deg);opacity:0}to{transform:none;opacity:1}}
+.card.fly-me{animation:flyMe .45s cubic-bezier(.2,.8,.25,1)}
+.card.fly-opp{animation:flyOpp .45s cubic-bezier(.2,.8,.25,1)}
+.card.deal{animation:dealIn .4s ease-out}
+.back.deal-o{animation:dealOpp .35s ease-out}
+.pop{animation:pop .3s ease-out}
+
+.actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:12px}
+.actions .btn{flex:1 1 90px;max-width:200px}
+.btn.kakao{border-color:var(--gold);color:var(--gold)}
+.btn.kakao[aria-pressed="true"]{background:var(--gold);color:#2a1710}
+.btn.kakao.need:not([aria-pressed="true"]){animation:pulse 1.1s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 5px rgba(244,195,79,.35)}}
+.btn[aria-pressed="true"].tog{background:var(--gold);border-color:var(--gold);color:#2a1710}
+.choice{margin-top:12px;background:var(--felt-2);border:2px solid var(--gold);border-radius:16px;padding:14px;display:grid;gap:10px;justify-items:center;text-align:center}
+.choice h2{font-size:1.1rem;font-weight:600}
+.choice .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.choice .row .btn{min-width:52px;font:700 1.2rem var(--f-disp)}
+.choice .row .btn.red{color:#ff8c88}
+
+/* koker */
+.pair{display:flex;gap:6px;justify-content:center;min-height:calc(var(--cw)*1.4)}
+.board{display:flex;gap:6px;justify-content:center;flex-wrap:wrap}
+.slot{width:var(--cw);aspect-ratio:5/7;border-radius:8px;border:2px dashed var(--line)}
+.stake{font:700 1rem var(--f-disp);color:var(--gold);min-height:1.4em;text-align:center}
+.raise{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin-top:10px;background:var(--felt-2);border:2px solid var(--line);border-radius:14px;padding:10px 12px}
+.raise input{width:100%;accent-color:var(--gold);height:32px}
+.raise .btn{min-height:44px;padding:6px 12px}
+.raise .quick{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}
+.raise .quick .btn{flex:1 1 70px;font-size:.9rem;min-height:40px}
+
+/* wojna */
+.warzone{display:grid;gap:10px;justify-items:center}
+.wrow{display:flex;justify-content:center;min-height:calc(var(--cw)*1.4)}
+.wrow > *{margin-left:calc(var(--cw)*-.55)}
+.wrow > *:first-child{margin-left:0}
+.wrow .card.win{box-shadow:0 0 0 3px var(--gold),0 2px 0 rgba(0,0,0,.35)}
+.stackpile{position:relative;width:var(--cw);height:calc(var(--cw)*1.4 + 8px)}
+.stackpile .back{position:absolute;left:0}
+.share{height:12px;border-radius:99px;background:#7a3b4c;overflow:hidden;border:2px solid var(--line)}
+.share i{display:block;height:100%;background:var(--gold);transition:width .3s}
+
+.over{position:fixed;inset:0;background:rgba(20,10,6,.82);display:grid;place-items:center;padding:24px;z-index:20}
+.over > div{background:var(--felt);border:2px solid var(--gold);border-radius:20px;padding:28px 24px;text-align:center;display:grid;gap:14px;max-width:340px;width:100%}
+.over h2{font-size:2rem;color:var(--gold)}
+.over p{margin:0;font-weight:700}
+.over .up{color:var(--ok)} .over .down{color:#ff8c88}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--accent);color:var(--accent-ink);font-weight:800;padding:8px 16px;border-radius:999px;z-index:30;max-width:90vw;text-align:center}
+@media (max-width:420px){.bigmenu{grid-template-columns:1fr}.big{min-height:72px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head><body>
+<div id="app">
+  <!-- MENU GŁÓWNE -->
+  <section id="menu">
+    <header class="brand">
+      <h1>Kakao</h1>
+      <p>Kakaowy salon gier: Kakao, Koker, Kan i Wojna kakaowa.</p>
+    </header>
+    <div class="menu-actions">
+      <div class="panel profile">
+        <div>
+          <div class="lbl">Ranking kakao</div>
+          <div class="rating" id="profR">0</div>
+          <div class="tier" id="profTier"></div>
+        </div>
+        <div>
+          <div class="lbl" style="text-align:right">Monety</div>
+          <div class="coins" id="profCoins">0</div>
+          <div class="wl" id="profWL"></div>
+        </div>
+      </div>
+      <div class="bigmenu">
+        <button class="big play" id="mPlay"><b>Graj</b><span>Wybierz grę: z komputerem albo online z kolegą</span></button>
+        <button class="big" id="mWork"><b>Praca</b><span id="mWorkSub">Znajdź zatrudnienie</span></button>
+        <button class="big" id="mShop"><b>Sklep</b><span>Skórki talii</span></button>
+        <button class="big" id="mRules" style="grid-column:1/-1"><b>Zasady gier</b><span>Kakao · Koker · Kan · Wojna kakaowa · ranking i monety</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- WYBÓR GRY -->
+  <section id="play" hidden>
+    <div class="bar"><button class="btn" data-go="menu">← Menu</button></div>
+    <h2 class="scr">W co gramy?</h2>
+    <div class="games" id="games"></div>
+  </section>
+
+  <!-- POCZEKALNIA GRY -->
+  <section id="lobby" hidden>
+    <div class="bar"><button class="btn" data-go="play">← Wybór gry</button><button class="btn" id="lRules">Zasady tej gry</button></div>
+    <h2 class="scr" id="lTitle"></h2>
+    <div class="menu-actions">
+      <div class="panel">
+        <h2 id="lBotH">Gra z komputerem</h2>
+        <div class="seg" id="lvSeg" role="group" aria-label="Poziom trudności"></div>
+        <p id="lvNote" class="note"></p>
+        <button id="bLocal" class="btn primary">Zagraj</button>
+      </div>
+      <div class="panel">
+        <h2>Gra online z kolegą</h2>
+        <button id="bHost" class="btn" disabled>Stwórz grę</button>
+        <div class="join">
+          <input id="code" inputmode="latin" autocomplete="off" autocapitalize="characters" maxlength="4" placeholder="KOD" aria-label="Kod gry">
+          <button id="bJoin" class="btn" disabled>Dołącz</button>
+        </div>
+        <p id="onNote" class="note">Sprawdzam, czy gra online jest dostępna…</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ZASADY -->
+  <section id="rules" hidden>
+    <div class="bar"><button class="btn" data-go="menu">← Menu</button></div>
+    <h2 class="scr">Zasady gier</h2>
+    <div class="tabs" id="ruleTabs"></div>
+    <div class="rulebox" id="ruleBox"></div>
+  </section>
+
+  <!-- PRACA -->
+  <section id="work" hidden>
+    <div class="bar">
+      <button class="btn" data-go="menu">← Menu</button>
+      <div class="code-chip gold">Monety: <span id="workCoins">0</span></div>
+    </div>
+    <h2 class="scr">Praca</h2>
+    <p class="note" id="workNote"></p>
+    <div class="jobs" id="jobs"></div>
+  </section>
+
+  <!-- SKLEP -->
+  <section id="shop" hidden>
+    <div class="bar">
+      <button class="btn" data-go="menu">← Menu</button>
+      <div class="code-chip gold">Monety: <span id="shopCoins">0</span></div>
+    </div>
+    <h2 class="scr">Sklep</h2>
+    <p class="note">Skórka działa we wszystkich trzech grach. Kolega widzi twoje karty w twojej skórce, a ty jego w jego.</p>
+    <div class="tabs" id="shopTabs"></div>
+    <div class="skins" id="skins"></div>
+  </section>
+
+  <!-- GRA -->
+  <section id="game" hidden>
+    <div class="bar">
+      <button id="bMenu" class="btn">← Menu</button>
+      <div class="chip-row">
+        <div class="code-chip gold" id="gProf"></div>
+        <div id="codeChip" class="code-chip" hidden><span class="dot" id="dot"></span><span id="codeTxt"></span></div>
+      </div>
+    </div>
+
+    <div id="wait" class="waitbox" hidden>
+      <h2 id="waitMsg">Czekam na kolegę…</h2>
+      <div class="bigcode" id="waitCode"></div>
+      <p class="note" id="waitHelp"></p>
+      <button id="bCopy" class="btn">Skopiuj kod</button>
+    </div>
+
+    <!-- Kakao -->
+    <div id="tKakao" hidden>
+      <div class="felt">
+        <div class="opp">
+          <div class="who"><b id="oppName">Komputer</b> · <span id="oppCount"></span></div>
+          <div class="backs" id="backs"></div>
+        </div>
+        <div class="piles">
+          <div class="pile"><button class="deck" id="deck" aria-label="Dobierz kartę"></button><small id="deckCount"></small></div>
+          <div class="pile"><div id="topCard"></div><small>Stos</small></div>
+        </div>
+        <div class="chips" id="chips"></div>
+        <div class="msg" id="msg"></div>
+        <div class="turn" id="turn"></div>
+        <div class="hand" id="hand"></div>
+      </div>
+      <div class="actions">
+        <button id="bPlay" class="btn primary">Zagraj</button>
+        <button id="bDraw" class="btn">Dobierz</button>
+        <button id="bPass" class="btn" hidden>Pas</button>
+        <button id="bK" class="btn kakao" aria-pressed="false" hidden>KAKAO!</button>
+      </div>
+      <div id="choice" class="choice" hidden></div>
+    </div>
+
+    <!-- Koker -->
+    <div id="tKoker" hidden>
+      <div class="felt">
+        <div class="opp">
+          <div class="who"><b id="kOppName"></b> · żetony <b id="kOppSt"></b></div>
+          <div class="pair" id="kOpp"></div>
+          <div class="stake" id="kOppBet"></div>
+        </div>
+        <div class="board" id="kBoard"></div>
+        <div class="chips" id="kChips"></div>
+        <div class="msg" id="kMsg"></div>
+        <div class="turn" id="kTurn"></div>
+        <div class="stake" id="kMyBet"></div>
+        <div class="pair" id="kMine"></div>
+        <div class="who">Ty · żetony <b id="kMySt"></b><span id="kMyHand"></span></div>
+      </div>
+      <div class="actions" id="kActs">
+        <button id="kFold" class="btn">Pas</button>
+        <button id="kCall" class="btn primary">Czekam</button>
+      </div>
+      <div class="raise" id="kRaise">
+        <input type="range" id="kRng" aria-label="Kwota podbicia">
+        <button id="kRaiseB" class="btn">Podbij</button>
+        <div class="quick">
+          <button class="btn" data-q="half">½ puli</button>
+          <button class="btn" data-q="pot">Pula</button>
+          <button class="btn" data-q="all">Va banque</button>
+        </div>
+      </div>
+      <div id="kNext" class="choice" hidden>
+        <h2 id="kResT"></h2>
+        <p class="note" id="kResD"></p>
+        <button id="kNextB" class="btn primary">Następne rozdanie</button>
+      </div>
+    </div>
+
+    <!-- Kan -->
+    <div id="tKan" hidden>
+      <div class="felt">
+        <div class="opp">
+          <div class="who"><b id="nOppName"></b> · <span id="nOppCount"></span></div>
+          <div class="backs" id="nBacks"></div>
+        </div>
+        <div class="piles">
+          <div class="pile"><div id="nTop"></div><small id="nPileN"></small></div>
+        </div>
+        <div class="msg" id="nMsg"></div>
+        <div class="turn" id="nTurn"></div>
+        <div class="hand" id="nHand"></div>
+      </div>
+      <div class="actions">
+        <button id="nPlay" class="btn primary">Zagraj</button>
+        <button id="nTake" class="btn">Weź 3 karty</button>
+      </div>
+    </div>
+
+    <!-- Wojna kakaowa -->
+    <div id="tWojna" hidden>
+      <div class="felt">
+        <div class="opp">
+          <div class="who"><b id="wOppName"></b> · <span id="wOppN"></span></div>
+          <div class="stackpile" id="wOppPile"></div>
+        </div>
+        <div class="warzone">
+          <div class="wrow" id="wOppRow"></div>
+          <div class="chips" id="wChips"></div>
+          <div class="wrow" id="wMyRow"></div>
+        </div>
+        <div class="msg" id="wMsg"></div>
+        <div class="opp">
+          <div class="stackpile" id="wMyPile"></div>
+          <div class="who"><b>Ty</b> · <span id="wMyN"></span></div>
+        </div>
+        <div class="share" aria-label="Twoja część talii"><i id="wShare"></i></div>
+      </div>
+      <div class="actions">
+        <button id="wFlip" class="btn primary">Odkryj kartę</button>
+        <button id="wAuto" class="btn tog" aria-pressed="false">Automat</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="over" class="over" hidden>
+    <div>
+      <h2 id="overT"></h2>
+      <p id="overR"></p>
+      <button id="bAgain" class="btn primary">Jeszcze raz</button>
+      <button id="bOverMenu" class="btn">Menu</button>
+    </div>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
+
+<script>
+(function(){
+  'use strict';
+  function $(s){return document.querySelector(s)}
+  /* ---------- karty ---------- */
+  var SY=['♠','♥','♦','♣'], SN=['pik','kier','karo','trefl'];
+  var RN={11:'J',12:'Q',13:'K',14:'A'};
+  function rk(n){return n%13+2}
+  function su(n){return Math.floor(n/13)}
+  function rname(r){return RN[r]||String(r)}
+  function cname(n){return rname(rk(n))+SY[su(n)]}
+  function isRed(n){var s=su(n);return s===1||s===2}
+  function isHit(n){return rk(n)===13&&(su(n)===0||su(n)===1)}
+  function shuffle(a){for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}return a}
+  function deck52(){return shuffle(Array.from({length:52},function(_,i){return i}))}
+  function plural(n){return n===1?'kartę':(n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?'karty':'kart')}
+  function pluralN(n){return n===1?'karta':(n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?'karty':'kart')}
+  function rnd(a){return a[Math.floor(Math.random()*a.length)]}
+  function clone(o){return JSON.parse(JSON.stringify(o))}
+
+  /* ---------- skórki ---------- */
+  var SKINS={
+    cocoa:{n:'Kakaowa',p:0,t:'Na start'},
+    chicken:{n:'Kurczakowa',p:0,t:'Na start'},
+    mint:{n:'Mięta',p:100,t:'Chłodne, miętowe karty'},
+    berry:{n:'Truskawka',p:180,t:'Różowa i słodka'},
+    night:{n:'Neonowa noc',p:300,t:'Ciemne karty, neonowe symbole'},
+    gold:{n:'Złoto',p:500,t:'Złote karty z koroną'},
+    lava:{n:'Lawa',p:800,t:'Żar i ogień'}
+  };
+  var SKIN_ORDER=['cocoa','chicken','mint','berry','night','gold','lava'];
+  var SHEETS=[
+    {id:'food',n:'Jedzenie',file:'sheet-food.webp',base:100,step:13,names:['Kakao z piankami','Czekolada','Rogalik','Ciastko truskawkowe','Pączek','Lody','Pizza','Sushi','Ramen','Naleśniki','Popcorn','Laska cukrowa','Piernik','Ziarna kawy','Herbata','Babeczka','Ciasto z wiśniami','Ser','Awokado','Arbuz','Lemoniada','Jajko sadzone','Precel','Udko kurczaka']},
+    {id:'nature',n:'Przyroda',file:'sheet-nature.webp',base:200,step:22,names:['Las','Fala','Pustynia','Zorza','Muchomory','Słonecznik','Kwiat wiśni','Karpie koi','Wilk','Lis','Sowa','Motyl','Smocze łuski','Feniks','Jednorożec','Kryształowa jaskinia','Wulkan','Burza','Śnieżynki','Rafa koralowa','Mapa skarbów','Zamek','Eliksir','Magiczne pnącza']},
+    {id:'retro',n:'Retro i kosmos',file:'sheet-retro.webp',base:300,step:30,names:['Automat arcade','Synthwave','Neonowa siatka','Układ scalony','Galaktyka','Rakieta','Planety','UFO','Robot','Vaporwave','Graffiti','Komiks','Art deco','Japońskie fale','Dywan perski','Witraż','Czarne złoto','Diament','Szachy','Kasyno','Projekt techniczny','Moro','Wyścigi','Hologram']},
+    {id:'sport',n:'Sport i gry',file:'sheet-sport.webp',base:150,step:17,names:['Piłka nożna','Koszykówka','Tenis','Kręgle','Bilard','Rzutki','Boks','Deskorolka','Surfing','Narty','Szachy','Kości','Joystick','Puchar','Medal','Flaga wyścigowa','Rower','But do biegania','Golf','Baseball','Łucznictwo','Hokej','Siatkówka','Wspinaczka']},
+    {id:'travel',n:'Podróże',file:'sheet-travel.webp',base:250,step:25,names:['Paryż','Londyn','Nowy Jork','Tokio','Rzym','Piramidy','Wenecja','Dubaj','Rio','Sydney','Polska i Tatry','Fiord','Grecka wyspa','Hawaje','Alpy','Safari','Antarktyda','Amazonia','Route 66','Pociąg','Samolot','Balon','Latarnia morska','Biwak']},
+    {id:'dark',n:'Mroczne',file:'sheet-dark.webp',base:350,step:28,names:['Nawiedzony dom','Dynia','Duch','Nietoperz','Czarny kot','Czaszka z różami','Wampir','Kapelusz czarownicy','Pajęczyna','Cmentarz','Księżyc w pełni','Kruk','Mumia','Ręka zombie','Zbite lustro','Kocioł','Świeca','Oko tarota','Mroczny las','Alchemia','Koronka z pajęczyny','Trumna','Rogi diabła','Kości']},
+    {id:'seasons',n:'Święta i pory roku',file:'sheet-seasons.webp',base:200,step:20,names:['Tulipany','Plaża','Jesienne liście','Chata zimą','Choinka','Czapka Mikołaja','Renifer','Bałwan','Pisanki','Walentynki','Fajerwerki','Balony','Obrączki','Halloween','Indyk','Precel Oktoberfest','Chiński lampion','Lampki Diwali','Żniwa','Parasol','Tęcza','Wschód słońca','Ognisko','Łyżwy']},
+    {id:'patterns',n:'Wzory',file:'sheet-patterns.webp',base:120,step:15,names:['Grochy','Paski','Kratka','Zygzak','Mandala','Kalejdoskop','Marmur','Akwarela','Papierowe fale','Trójkąty','Plaster miodu','Fale','Gradient','Tęcza','Tie-dye','Panterka','Wężowa skóra','Karbon','Jeans','Sweter','Koronka','Drewno','Kamienny mur','Lastryko']},
+    {id:'animals',n:'Zwierzaki',file:'sheet-animals.webp',base:150,step:15,names:['Kot','Pies','Królik','Panda','Pingwin','Jeż','Żaba','Kaczka','Kurczak','Miś','Koala','Leniwiec','Chomik','Świnka','Krowa','Owca','Szop','Wydra','Aksolotl','Ośmiornica','Pszczoła','Biedronka','Ślimak','Żółw']}
+  ];
+  SHEETS.forEach(function(sh){
+    sh.state=0;sh.ids=[];
+    sh.names.forEach(function(nm,i){
+      var id=sh.id+(i<10?'0':'')+i;sh.ids.push(id);
+      SKINS[id]={n:nm,p:Math.round((sh.base+i*sh.step)/10)*10,t:sh.n+' · '+(i+1)+'/24'};
+    });
+  });
+  function runs(arr,min){
+    var out=[],s=-1;
+    for(var i=0;i<arr.length;i++){
+      if(arr[i]>min){if(s<0)s=i}else if(s>=0){out.push([s,i-1]);s=-1}
+    }
+    if(s>=0)out.push([s,arr.length-1]);
+    return out.filter(function(r){return r[1]-r[0]>30});
+  }
+  function sliceSheet(sh,im){
+    var W=im.naturalWidth,H=im.naturalHeight,c=document.createElement('canvas');
+    c.width=W;c.height=H;
+    var x=c.getContext('2d',{willReadFrequently:true});x.drawImage(im,0,0);
+    var d=x.getImageData(0,0,W,H).data,cols=new Array(W).fill(0),rows=new Array(H).fill(0);
+    var br=d[(3*W+3)*4],bg=d[(3*W+3)*4+1],bb=d[(3*W+3)*4+2];
+    for(var y=0;y<H;y++)for(var xx=0;xx<W;xx++){
+      var i=(y*W+xx)*4;
+      var magenta=d[i]>170&&d[i+2]>170&&d[i+1]<125;
+      var near=Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb)<90;
+      if(!(magenta||near)){cols[xx]++;rows[y]++}
+    }
+    var cr=runs(cols,25),rr=runs(rows,25),k;
+    if(cr.length!==6||rr.length!==4){
+      cr=[];rr=[];
+      for(k=0;k<6;k++)cr.push([Math.round(k*W/6+W*.012),Math.round((k+1)*W/6-W*.012)]);
+      for(k=0;k<4;k++)rr.push([Math.round(k*H/4+H*.012),Math.round((k+1)*H/4-H*.012)]);
+    }
+    var css='';
+    for(var j=0;j<24;j++){
+      var a=cr[j%6],b=rr[Math.floor(j/6)],cw=a[1]-a[0],ch=b[1]-b[0];
+      var sx=a[0]+cw*.07,sy=b[0]+ch*.06,sw=cw*.86,sh2=ch*.88;
+      if(sw/sh2>5/7){var nw=sh2*5/7;sx+=(sw-nw)/2;sw=nw}else{var nh=sw*7/5;sy+=(sh2-nh)/2;sh2=nh}
+      var o=document.createElement('canvas');o.width=150;o.height=210;
+      var ox=o.getContext('2d',{willReadFrequently:true});
+      ox.drawImage(c,sx,sy,sw,sh2,0,0,150,210);
+      var px=ox.getImageData(0,0,150,210).data,R=0,G=0,B=0,n=0;
+      for(var yy=0;yy<210;yy++)for(var x2=0;x2<150;x2++){
+        if(yy<8||yy>=202||x2<8||x2>=142){var q=(yy*150+x2)*4;R+=px[q];G+=px[q+1];B+=px[q+2];n++}
+      }
+      R/=n;G/=n;B/=n;
+      var mix=function(t,f){return 'rgb('+Math.round(R+(t-R)*f)+','+Math.round(G+(t-G)*f)+','+Math.round(B+(t-B)*f)+')'};
+      css+='.sk-'+sh.ids[j]+'{--face:'+mix(255,.78)+';--ink:'+mix(0,.78)+';--red:#c7302d;--bd:'+mix(0,.3)+';--deco:"";--backimg:url('+o.toDataURL('image/jpeg',.85)+')}\n';
+    }
+    var st=document.createElement('style');st.textContent=css;document.head.appendChild(st);
+  }
+  function loadSheets(){
+    SHEETS.forEach(function(sh){
+      var im=new Image();
+      im.onload=function(){
+        try{sliceSheet(sh,im);sh.state=1}catch(e){sh.state=-1}
+        if(!$('#shop').hidden)renderShop();
+      };
+      im.onerror=function(){sh.state=-1;if(!$('#shop').hidden)renderShop()};
+      im.src=sh.file;
+    });
+  }
+
+  /* ---------- poziomy, ranking, monety ---------- */
+  var LV=[
+    {n:'Łatwy',r:300,c:20,skin:'chicken'},
+    {n:'Normalny',r:1000,c:40,skin:'mint'},
+    {n:'Trudny',r:1800,c:80,skin:'night'},
+    {n:'Koszmarny',r:3000,c:160,skin:'lava'}
+  ];
+  var LVD={
+    kakao:['Gra prawie losowo, czasem przegapi ruch i zapomina o KAKAO.','Gra rozsądnie, ale bez planu.','Liczy karty, chowa asy i damy na później i mocno cię przyciska.','Widzi twoje karty i gra tak, żebyś musiał dobierać.'],
+    koker:['Gra na czuja: sprawdza byle co i rzadko podbija.','Liczy szanse swojej ręki i gra rozsądnie.','Liczy dokładnie, pilnuje puli i czasem blefuje.','Podgląda twoje karty. Powodzenia.'],
+    kan:['Rzuca byle jaką kartę i często bierze bez potrzeby.','Pozbywa się najpierw najsłabszych kart.','Oszczędza mocne karty, zrzuca karety i bierze z głową.','Widzi twoje karty i kładzie tak, żebyś nie miał czym przebić.']
+  };
+  var WOJNA={r:1000,c:30,skin:'berry'};
+  function onlineCoins(opp){return 20+Math.round(opp/25)}
+  var TIERS=[[0,'Ziarenko'],[500,'Czekoladka'],[1500,'Gorąca czekolada'],[2500,'Mistrz kakao'],[4000,'Kakaowy król']];
+  function tier(r){var t=TIERS[0][1];TIERS.forEach(function(x){if(r>=x[0])t=x[1]});return t}
+  function elo(r,opp,won){
+    var e=1/(1+Math.pow(10,(opp-r)/400));
+    return won?Math.max(10,Math.round(60*(1-e))):-Math.round(30*e);
+  }
+
+  function base(g,o){
+    o=o||{};
+    return {g:g,v:0,win:-1,ev:null,turn:0,gp:o.gp||null,sk:o.sk||['cocoa','cocoa'],rt:o.rt||[0,0],id:Math.random().toString(36).slice(2,10)};
+  }
+
+  /* =========================================================
+     KAKAO (makao dla dwóch)
+     ========================================================= */
+  function kTop(S){return S.t[S.t.length-1]}
+  function topSuit(S){return S.suit>=0?S.suit:su(kTop(S))}
+  function kakNew(o){
+    o=o||{};
+    var S=base('kakao',o),d=deck52(),h=[[],[]];
+    for(var i=0;i<5;i++){h[0].push(d.pop());h[1].push(d.pop())}
+    var k=d.findIndex(function(n){var r=rk(n);return r>=5&&r<=10});
+    var start=d.splice(k,1)[0];
+    S.d=d;S.t=[start];S.h=h;S.turn=o.first===undefined?Math.floor(Math.random()*2):o.first;
+    S.pend=0;S.dem=0;S.suit=-1;S.drew=false;S.dn=-1;S.tp=-1;
+    return S;
+  }
+  function legal(S,n){
+    var r=rk(n),tp=kTop(S);
+    if(S.pend>0)return r===2||r===3||isHit(n);
+    if(S.dem)return r===S.dem||r===11;
+    if(r===12||rk(tp)===12)return true;
+    return su(n)===topSuit(S)||r===rk(tp);
+  }
+  function drawN(S,p,n){
+    var got=[];
+    for(var i=0;i<n;i++){
+      if(!S.d.length){
+        if(S.t.length>1){var tp=S.t.pop();S.d=shuffle(S.t);S.t=[tp]}else break;
+      }
+      var c=S.d.pop();S.h[p].push(c);got.push(c);
+    }
+    return got;
+  }
+  function kakAct(S0,p,a){
+    if(S0.turn!==p)return null;
+    var S=clone(S0),H=S.h[p];
+    if(a.k==='play'){
+      var ids=a.c;
+      if(!Array.isArray(ids)||!ids.length||ids.length>13)return null;
+      if(!ids.every(function(n){return Number.isInteger(n)&&H.indexOf(n)>=0})||new Set(ids).size!==ids.length)return null;
+      var r=rk(ids[0]);
+      if(!ids.every(function(n){return rk(n)===r})||!legal(S,ids[0]))return null;
+      if(S.drew&&!(ids.length===1&&ids[0]===S.dn))return null;
+      if(r===11&&!(Number.isInteger(a.dem)&&a.dem>=5&&a.dem<=10))return null;
+      if(r===14&&!(Number.isInteger(a.suit)&&a.suit>=0&&a.suit<4))return null;
+      S.dem=0;S.suit=-1;S.drew=false;S.dn=-1;S.tp=p;
+      ids.forEach(function(n){
+        H.splice(H.indexOf(n),1);S.t.push(n);
+        if(r===2)S.pend+=2;else if(r===3)S.pend+=3;else if(isHit(n))S.pend+=5;
+      });
+      if(r===11)S.dem=a.dem;
+      if(r===14)S.suit=a.suit;
+      var ev={p:p,a:'play',c:ids};
+      if(r===11)ev.dem=a.dem;
+      if(r===14)ev.suit=a.suit;
+      if(H.length===0){S.win=p}
+      else{
+        if(H.length===1&&!a.kk){drawN(S,p,2);ev.pen=1}
+        S.turn=(r===4)?p:1-p;
+      }
+      S.ev=ev;return S;
+    }
+    if(a.k==='draw'){
+      if(S.drew)return null;
+      if(S.pend>0){
+        var g=drawN(S,p,S.pend);S.pend=0;S.dem=0;S.turn=1-p;S.ev={p:p,a:'draw',n:g.length};return S;
+      }
+      var g1=drawN(S,p,1);S.ev={p:p,a:'draw',n:g1.length};
+      if(g1.length&&legal(S,g1[0])){S.drew=true;S.dn=g1[0]}else{S.turn=1-p;S.dem=0}
+      return S;
+    }
+    if(a.k==='pass'){
+      if(!S.drew)return null;
+      S.drew=false;S.dn=-1;S.dem=0;S.turn=1-p;S.ev={p:p,a:'pass'};return S;
+    }
+    return null;
+  }
+  function playable(S){return S.drew?(legal(S,S.dn)?[S.dn]:[]):S.h[1].filter(function(n){return legal(S,n)})}
+  function botSimple(S,lv){
+    var H=S.h[1],cand=playable(S);
+    if(!cand.length)return {k:S.drew?'pass':'draw'};
+    if(!S.drew&&lv===0&&Math.random()<(S.pend>0?.3:.2))return {k:'draw'};
+    var pick=rnd(cand);
+    if(lv===1){
+      var fn=cand.filter(function(n){return [2,3,4,13].indexOf(rk(n))>=0});
+      if(fn.length&&Math.random()<.6)pick=rnd(fn);
+    }
+    var ids=[pick];
+    if(lv===1&&!S.drew)H.forEach(function(m){if(m!==pick&&rk(m)===rk(pick)&&Math.random()<.5)ids.push(m)});
+    var rest=H.filter(function(m){return ids.indexOf(m)<0}),r=rk(pick);
+    var a={k:'play',c:ids,kk:lv===0?Math.random()>.35:Math.random()<.92};
+    if(r===11){
+      if(lv===0)a.dem=5+Math.floor(Math.random()*6);
+      else{
+        var cnt={};for(var x=5;x<=10;x++)cnt[x]=0;
+        rest.forEach(function(m){if(cnt[rk(m)]!==undefined)cnt[rk(m)]++});
+        var min=Math.min.apply(null,Object.keys(cnt).map(function(k){return cnt[k]}));
+        a.dem=+rnd(Object.keys(cnt).filter(function(k){return cnt[k]===min}));
+      }
+    }
+    if(r===14){
+      if(lv===0)a.suit=Math.floor(Math.random()*4);
+      else{var sc=[0,0,0,0];rest.forEach(function(m){sc[su(m)]++});a.suit=sc.indexOf(Math.max.apply(null,sc))}
+    }
+    return a;
+  }
+  function scoreMove(S,res,a,lv,vis){
+    if(res.win===1)return 1e6;
+    var r=rk(a.c[0]),rest=res.h[1],sc=a.c.length*9;
+    if((r===11||r===12||r===14)&&rest.length>2)sc-=14;
+    if(r===4)sc+=12;
+    if(res.pend>0)sc+=res.pend*5;
+    if(a.dem)sc+=(vis[a.dem]||0)*2.5;
+    if(a.suit!==undefined)sc+=rest.filter(function(n){return su(n)===a.suit}).length*4;
+    sc+=rest.filter(function(n){return legal(res,n)}).length*2;
+    if(lv===3&&res.turn===0){
+      var rep=res.h[0].filter(function(n){return legal(res,n)}).length;
+      sc+=rep===0?40:-rep*3;
+    }
+    if(lv===2&&S.h[0].length<=2&&(res.pend>0||res.dem))sc+=15;
+    return sc+(lv===2?Math.random()*6:0);
+  }
+  function botSmart(S,lv){
+    var H=S.h[1],drew=S.drew,firsts=playable(S);
+    if(!firsts.length)return {k:drew?'pass':'draw'};
+    var vis={};for(var x=2;x<=14;x++)vis[x]=0;
+    H.concat(S.t).forEach(function(n){vis[rk(n)]++});
+    var best=null,bs=-1e9;
+    firsts.forEach(function(n){
+      var sets=[[n]];
+      if(!drew){var same=H.filter(function(m){return m!==n&&rk(m)===rk(n)});if(same.length)sets.push([n].concat(same))}
+      var r=rk(n),opts=[{}];
+      if(r===11)opts=[5,6,7,8,9,10].map(function(d){return {dem:d}});
+      if(r===14)opts=[0,1,2,3].map(function(s){return {suit:s}});
+      sets.forEach(function(ids){
+        opts.forEach(function(o){
+          var a={k:'play',c:ids,kk:true};
+          if(o.dem)a.dem=o.dem;
+          if(o.suit!==undefined)a.suit=o.suit;
+          var res=kakAct(S,1,a);if(!res)return;
+          var sc=scoreMove(S,res,a,lv,vis);
+          if(sc>bs){bs=sc;best=a}
+        });
+      });
+    });
+    return best||{k:drew?'pass':'draw'};
+  }
+
+  /* =========================================================
+     KOKER PANA KANA (poker texas dla dwóch)
+     ========================================================= */
+  var K_START=1000,K_BB=20;
+  var HANDN=['Wysoka karta','Para','Dwie pary','Trójka','Strit','Kolor','Full','Kareta','Poker'];
+  function score5(c){
+    var r=c.map(rk).sort(function(a,b){return b-a});
+    var fl=c.every(function(n){return su(n)===su(c[0])});
+    var u=r.filter(function(x,i){return r.indexOf(x)===i}),st=0;
+    if(u.length===5){
+      if(u[0]-u[4]===4)st=u[0];
+      else if(u[0]===14&&u[1]===5)st=5;
+    }
+    var cnt={};r.forEach(function(x){cnt[x]=(cnt[x]||0)+1});
+    var g=Object.keys(cnt).map(Number).sort(function(a,b){return cnt[b]-cnt[a]||b-a});
+    var cs=g.map(function(x){return cnt[x]}),cat,k;
+    if(st&&fl){cat=8;k=[st]}
+    else if(cs[0]===4){cat=7;k=g}
+    else if(cs[0]===3&&cs[1]===2){cat=6;k=g}
+    else if(fl){cat=5;k=r}
+    else if(st){cat=4;k=[st]}
+    else if(cs[0]===3){cat=3;k=g}
+    else if(cs[0]===2&&cs[1]===2){cat=2;k=g}
+    else if(cs[0]===2){cat=1;k=g}
+    else{cat=0;k=r}
+    var v=cat;for(var i=0;i<5;i++)v=v*15+(k[i]||0);
+    return v;
+  }
+  var COMB=[];
+  (function(){for(var a=0;a<7;a++)for(var b=a+1;b<7;b++)COMB.push([a,b])})();
+  /* najlepsze 5 z 5–7 kart: zwraca {v, c} */
+  function best(cards){
+    if(cards.length<5)return null;
+    var n=cards.length,bv=-1,bc=null;
+    if(n===5)return {v:score5(cards),c:cards};
+    function tryF(f){var v=score5(f);if(v>bv){bv=v;bc=f}}
+    if(n===6){for(var x=0;x<6;x++)tryF(cards.filter(function(_,j){return j!==x}))}
+    else COMB.forEach(function(ab){tryF(cards.filter(function(_,j){return j!==ab[0]&&j!==ab[1]}))});
+    return {v:bv,c:bc};
+  }
+  function catOf(v){return Math.floor(v/759375)}
+  function kokBB(S){return K_BB*Math.pow(2,Math.floor((S.hn-1)/6))}
+  function kokPost(S,p,x){x=Math.min(x,S.st[p]);S.st[p]-=x;S.bet[p]+=x}
+  function kokNew(o){
+    o=o||{};
+    var S=base('koker',o);
+    S.st=[K_START,K_START];S.hn=0;S.dl=Math.floor(Math.random()*2);
+    kokDeal(S);
+    return S;
+  }
+  function kokDeal(S){
+    S.hn++;S.dl=1-S.dl;
+    var d=deck52();
+    S.d=d;S.h=[[d.pop(),d.pop()],[d.pop(),d.pop()]];S.b=[];S.pot=0;S.bet=[0,0];S.act=[false,false];
+    S.str=0;S.ph='bet';S.res=null;S.ev=null;S.nr=0;
+    var bb=kokBB(S);S.mr=bb;
+    kokPost(S,S.dl,bb/2);kokPost(S,1-S.dl,bb);
+    S.turn=S.dl;
+    kokFlow(S);
+  }
+  function kNeeds(S,p){var o=1-p;return S.st[p]>0&&(S.bet[p]<S.bet[o]||(!S.act[p]&&S.st[o]>0))}
+  function kDealStreet(S){var n=S.str===1?3:1;for(var i=0;i<n;i++)S.b.push(S.d.pop())}
+  function kokFlow(S){
+    if(kNeeds(S,0)||kNeeds(S,1)){if(!kNeeds(S,S.turn))S.turn=1-S.turn;return}
+    for(var p=0;p<2;p++){var o=1-p;if(S.bet[p]>S.bet[o]&&S.st[o]===0){S.st[p]+=S.bet[p]-S.bet[o];S.bet[p]=S.bet[o]}}
+    S.pot+=S.bet[0]+S.bet[1];S.bet=[0,0];S.act=[false,false];S.mr=kokBB(S);S.nr=0;
+    if(S.str===3){kokShow(S);return}
+    var allin=S.st[0]===0||S.st[1]===0;
+    S.str++;kDealStreet(S);
+    if(allin){while(S.str<3){S.str++;kDealStreet(S)}kokShow(S);return}
+    S.turn=1-S.dl;
+  }
+  function kokShow(S){
+    var a=best(S.h[0].concat(S.b)),b=best(S.h[1].concat(S.b));
+    var w=a.v>b.v?0:(b.v>a.v?1:2),pot=S.pot;
+    if(w===2){var half=Math.floor(pot/2);S.st[0]+=half;S.st[1]+=half;S.st[1-S.dl]+=pot-2*half}
+    else S.st[w]+=pot;
+    S.res={w:w,sh:true,pot:pot,n:[HANDN[catOf(a.v)],HANDN[catOf(b.v)]],bc:[a.c,b.c]};
+    kokEnd(S);
+  }
+  function kokEnd(S){
+    S.pot=0;S.ph='end';
+    if(S.st[0]===0)S.win=1;else if(S.st[1]===0)S.win=0;
+  }
+  function kokAct(S0,p,a){
+    if(a.k==='next'){
+      if(S0.ph!=='end')return null;
+      var N=clone(S0);kokDeal(N);return N;
+    }
+    if(S0.ph!=='bet'||S0.turn!==p)return null;
+    var S=clone(S0),o=1-p,tc=S.bet[o]-S.bet[p];
+    if(a.k==='fold'){
+      if(tc<=0)return null;
+      var pot=S.pot+S.bet[0]+S.bet[1];
+      S.st[o]+=pot;S.bet=[0,0];S.res={w:o,sh:false,pot:pot};S.ev={p:p,a:'fold'};
+      kokEnd(S);return S;
+    }
+    if(a.k==='call'){
+      var x=Math.min(Math.max(tc,0),S.st[p]);
+      kokPost(S,p,x);S.act[p]=true;
+      S.ev={p:p,a:tc>0?(S.st[p]===0?'allin':'call'):'check',x:x};
+      S.turn=o;kokFlow(S);return S;
+    }
+    if(a.k==='raise'){
+      var to=a.to,max=S.bet[p]+S.st[p];
+      if(!Number.isInteger(to)||S.st[o]===0||max<=S.bet[o])return null;
+      var min=Math.min(max,S.bet[o]+S.mr);
+      if(to<min||to>max)return null;
+      S.mr=Math.max(S.mr,to-S.bet[o]);S.nr++;
+      kokPost(S,p,to-S.bet[p]);
+      S.act=[false,false];S.act[p]=true;
+      S.ev={p:p,a:S.st[p]===0?'allin':'raise',to:to};
+      S.turn=o;kokFlow(S);return S;
+    }
+    return null;
+  }
+  function equity(my,board,opp,sims){
+    var used={};my.concat(board,opp||[]).forEach(function(n){used[n]=1});
+    var rest=[];for(var i=0;i<52;i++)if(!used[i])rest.push(i);
+    var need=(opp?0:2)+(5-board.length),w=0;
+    for(var s=0;s<sims;s++){
+      for(var j=0;j<need;j++){var k=j+Math.floor(Math.random()*(rest.length-j));var t=rest[j];rest[j]=rest[k];rest[k]=t}
+      var oh=opp||[rest[0],rest[1]],bd=board.concat(rest.slice(opp?0:2,need));
+      var A=best(my.concat(bd)).v,B=best(oh.concat(bd)).v;
+      w+=A>B?1:(A===B?.5:0);
+    }
+    return w/sims;
+  }
+  function kokBot(S,lv){
+    var o=0,tc=S.bet[o]-S.bet[1],pot=S.pot+S.bet[0]+S.bet[1];
+    var eq=equity(S.h[1],S.b,lv===3?S.h[0]:null,lv===0?60:(lv===1?150:300));
+    if(lv===0)eq=eq*.45+Math.random()*.55;
+    var max=S.bet[1]+S.st[1],minR=Math.min(max,S.bet[o]+S.mr);
+    var canR=S.st[o]>0&&max>S.bet[o]&&S.nr<4;
+    var odds=tc>0?tc/(pot+tc):0;
+    function raise(f){var to=Math.round(S.bet[o]+Math.max(S.mr,pot*f));to=Math.max(minR,Math.min(max,to));return {k:'raise',to:to}}
+    var bluff=lv===2&&S.str<3&&Math.random()<.12;
+    var strong=lv===3?.6:(lv===0?.85:.78);
+    if(canR&&eq>strong)return raise(eq>.9?1.2:.75);
+    if(canR&&(eq>strong-.14||bluff)&&Math.random()<(lv===0?.3:.65))return raise(.5);
+    if(tc<=0)return {k:'call'};
+    var margin=lv===0?-.12:(lv===1?.02:.04);
+    if(eq>=odds+margin)return {k:'call'};
+    if(lv===0&&Math.random()<.35)return {k:'call'};
+    return {k:'fold'};
+  }
+
+  /* =========================================================
+     WOJNA KAKAOWA
+     ========================================================= */
+  var W_LIMIT=400;
+  function wojNew(o){
+    var S=base('wojna',o),d=deck52();
+    S.p=[d.slice(0,26),d.slice(26)];S.tb=[[],[]];S.rdy=[false,false];S.war=0;S.rn=0;S.last=null;
+    return S;
+  }
+  function wojAct(S0,p,a){
+    if(a.k!=='flip'||S0.rdy[p])return null;
+    var S=clone(S0);S.rdy[p]=true;
+    if(S.rdy[0]&&S.rdy[1])wojResolve(S);
+    return S;
+  }
+  function wojResolve(S){
+    S.rdy=[false,false];S.rn++;S.last=null;
+    var p;
+    if(S.war){for(p=0;p<2;p++)if(S.p[p].length)S.tb[p].push({n:S.p[p].shift(),h:1})}
+    for(p=0;p<2;p++)if(!S.p[p].length){
+      S.win=S.p[1-p].length?1-p:(S.tb[0].length>=S.tb[1].length?0:1);
+      S.ev={a:'empty',p:p};S.last=[S.tb[0],S.tb[1]];return;
+    }
+    var c=[S.p[0].shift(),S.p[1].shift()];
+    S.tb[0].push({n:c[0],h:0});S.tb[1].push({n:c[1],h:0});
+    var r0=rk(c[0]),r1=rk(c[1]);
+    if(r0===r1){S.war++;S.ev={a:'war',c:c,war:S.war};return}
+    var w=r0>r1?0:1;
+    var won=shuffle(S.tb[0].concat(S.tb[1]).map(function(x){return x.n}));
+    S.p[w]=S.p[w].concat(won);
+    S.ev={a:'take',w:w,c:c,n:won.length,war:S.war};
+    S.last=[S.tb[0],S.tb[1]];S.tb=[[],[]];S.war=0;
+    if(!S.p[1-w].length)S.win=w;
+    else if(S.rn>=W_LIMIT){S.win=S.p[0].length>=S.p[1].length?0:1;S.ev.lim=1}
+  }
+
+  /* =========================================================
+     KAN (gra w Pana: karty od 9 do asa)
+     ========================================================= */
+  var NINE_H=20;
+  function kanTop(S){return S.t[S.t.length-1]}
+  function kanNew(o){
+    var S=base('kan',o),d=deck52().filter(function(n){return rk(n)>=9});
+    S.h=[d.slice(0,12),d.slice(12)];S.t=[];S.tp=-1;
+    S.turn=S.h[0].indexOf(NINE_H)>=0?0:1;
+    return S;
+  }
+  function kanLegal(S,n){return S.t.length?rk(n)>=rk(kanTop(S)):n===NINE_H}
+  function kanOkSet(S,ids,H){
+    if(!Array.isArray(ids)||!ids.length||ids.length>4)return false;
+    if(!ids.every(function(n){return Number.isInteger(n)&&H.indexOf(n)>=0})||new Set(ids).size!==ids.length)return false;
+    var r=rk(ids[0]);
+    if(!ids.every(function(n){return rk(n)===r}))return false;
+    if(!S.t.length)return ids.indexOf(NINE_H)>=0;
+    if(ids.length!==1&&ids.length!==4)return false;
+    return r>=rk(kanTop(S));
+  }
+  function kanAct(S0,p,a){
+    if(S0.turn!==p)return null;
+    var S=clone(S0),H=S.h[p];
+    if(a.k==='play'){
+      if(!kanOkSet(S,a.c,H))return null;
+      var ids=a.c.slice().sort(function(x,y){return (y===NINE_H)-(x===NINE_H)});
+      ids.forEach(function(n){H.splice(H.indexOf(n),1);S.t.push(n)});
+      S.tp=p;S.ev={p:p,a:'play',c:ids};
+      if(!H.length)S.win=p;else S.turn=1-p;
+      return S;
+    }
+    if(a.k==='take'){
+      if(S.t.length<=1)return null;
+      var k=Math.min(3,S.t.length-1),got=S.t.splice(S.t.length-k,k);
+      H.push.apply(H,got);
+      S.ev={p:p,a:'take',n:k};S.turn=1-p;
+      return S;
+    }
+    return null;
+  }
+  function kanBot(S,lv){
+    var H=S.h[1],O=S.h[0];
+    if(!S.t.length)return {k:'play',c:lv===0?[NINE_H]:H.filter(function(n){return rk(n)===9})};
+    var cand=H.filter(function(n){return kanLegal(S,n)}).sort(function(a,b){return rk(a)-rk(b)});
+    var canTake=S.t.length>1;
+    if(!cand.length)return {k:'take'};
+    if(lv===0){
+      if(canTake&&Math.random()<.2)return {k:'take'};
+      return {k:'play',c:[rnd(cand)]};
+    }
+    if(lv>=2){
+      var byR={};H.forEach(function(n){(byR[rk(n)]=byR[rk(n)]||[]).push(n)});
+      var top=rk(kanTop(S));
+      var quads=Object.keys(byR).map(Number).filter(function(r){return byR[r].length===4&&r>=top}).sort(function(a,b){return a-b});
+      if(quads.length)return {k:'play',c:byR[quads[0]]};
+    }
+    if(lv===3){
+      var safe=cand.filter(function(n){return !O.some(function(m){return rk(m)>=rk(n)})});
+      if(safe.length)return {k:'play',c:[safe[0]]};
+    }
+    var low=cand[0];
+    if(lv>=2&&canTake&&rk(low)===14&&H.length>=4&&Math.random()<.7)return {k:'take'};
+    return {k:'play',c:[low]};
+  }
+
+  /* ---------- rejestr gier ---------- */
+  var GAMES={
+    kakao:{n:'Kakao',d:'Makao dla dwóch: kolor albo wartość, karty bitewne, żądania i okrzyk KAKAO!',fan:[38,12,25],lv:true,
+      nw:function(o){return kakNew(o)},act:kakAct,
+      bot:function(S,lv){return lv<=1?botSimple(S,lv):botSmart(S,lv)},
+      botWants:function(S){return S.turn===1},delay:950,
+      canAct:function(S,p){return S.turn===p},
+      fallback:function(S){return {k:S.drew?'pass':'draw'}}},
+    koker:{n:'Koker',d:'Kakaowy poker: dwie karty w ręce, pięć na stole, żetony i blef.',fan:[12,25,51],lv:true,
+      nw:function(o){return kokNew(o)},act:kokAct,bot:kokBot,
+      botWants:function(S){return S.ph==='bet'&&S.turn===1},delay:1000,
+      canAct:function(S,p){return S.ph==='bet'&&S.turn===p},
+      fallback:function(S){return {k:S.bet[0]>S.bet[1]?'fold':'call'}}},
+    kan:{n:'Kan',d:'Gra w Pana po kakaowemu: kładziesz równą albo wyższą kartę, a jak nie możesz, bierzesz trzy ze stosu.',fan:[20,24,51],lv:true,
+      nw:function(o){return kanNew(o)},act:kanAct,bot:kanBot,
+      botWants:function(S){return S.turn===1},delay:900,
+      canAct:function(S,p){return S.turn===p},
+      fallback:function(S){
+        if(S.t.length>1)return {k:'take'};
+        var c=S.h[1].filter(function(n){return kanLegal(S,n)}).sort(function(a,b){return rk(a)-rk(b)});
+        return {k:'play',c:[c[0]]};
+      }},
+    wojna:{n:'Wojna kakaowa',d:'Odkrywacie karty naraz, wyższa zabiera obie. Przy remisie wybucha wojna!',fan:[22,9,48],lv:false,
+      nw:function(o){return wojNew(o)},act:wojAct,
+      bot:function(){return {k:'flip'}},
+      botWants:function(S){return S.rdy[0]&&!S.rdy[1]},delay:260,
+      canAct:function(S,p){return !S.rdy[p]},
+      fallback:function(){return {k:'flip'}}}
+  };
+  var GORDER=['kakao','koker','kan','wojna'];
+
+  /* ---------- profil ---------- */
+  var LSKEY='kakao.profile.v1';
+  var profile={coins:0,rating:0,owned:['cocoa','chicken'],skin:'cocoa',wins:0,losses:0,lv:1,job:null,upd:0};
+  var JOBS=[
+    {n:'Zmywak w kawiarni',r:0,x:1.5},
+    {n:'Kelner kakao',r:500,x:2},
+    {n:'Cukiernik',r:1000,x:3},
+    {n:'Szef kuchni',r:2000,x:5},
+    {n:'Dyrektor fabryki kakao',r:3500,x:8},
+    {n:'Prezes imperium kakao',r:5000,x:12}
+  ];
+  function curJob(){var j=JOBS[profile.job];return (j&&profile.rating>=j.r)?j:null}
+  function clean(o){
+    o=o||{};
+    var p={};
+    p.coins=Math.max(0,Math.floor(+o.coins||0));
+    var rt=Math.round(+o.rating);
+    p.rating=Number.isFinite(rt)?Math.min(5000,Math.max(0,rt)):0;
+    var own=Array.isArray(o.owned)?o.owned.filter(function(s){return SKINS[s]}):[];
+    ['cocoa','chicken'].forEach(function(s){if(own.indexOf(s)<0)own.push(s)});
+    p.owned=own;
+    p.skin=own.indexOf(o.skin)>=0?o.skin:'cocoa';
+    p.wins=Math.max(0,Math.floor(+o.wins||0));
+    p.losses=Math.max(0,Math.floor(+o.losses||0));
+    p.lv=Math.min(3,Math.max(0,Math.floor(o.lv===undefined?1:+o.lv||0)));
+    p.upd=+o.upd||0;
+    var jid=(o.job&&typeof o.job==='object')?o.job.id:o.job;
+    p.job=(Number.isInteger(jid)&&JOBS[jid])?jid:null;
+    return p;
+  }
+  try{var raw=localStorage.getItem(LSKEY);if(raw)profile=clean(JSON.parse(raw))}catch(e){}
+  var dbDoc=null,dbBusy=false,dbDirty=false;
+  async function flush(){
+    if(!dbDoc)return;
+    if(dbBusy){dbDirty=true;return}
+    dbBusy=true;
+    try{do{dbDirty=false;await dbDoc.set(JSON.parse(JSON.stringify(profile)))}while(dbDirty)}catch(e){}
+    dbBusy=false;
+  }
+  function save(){
+    profile.upd=Date.now();
+    try{localStorage.setItem(LSKEY,JSON.stringify(profile))}catch(e){}
+    flush();renderProfile();
+  }
+  (async function(){
+    try{
+      var U=window.claude&&await window.claude.use('user');
+      var D=window.claude&&await window.claude.use('db');
+      var id=U&&await U.id();
+      if(!D||!id)return;
+      var ref=D.doc('data/users/'+id+'/profile');
+      var snap=await ref.get();
+      dbDoc=ref;
+      if(snap.exists){
+        var d=clean(snap.data());
+        if(d.upd>profile.upd){profile=d;try{localStorage.setItem(LSKEY,JSON.stringify(profile))}catch(e){}renderProfile()}
+        else if(d.upd<profile.upd)flush();
+      }else if(profile.upd>0)flush();
+    }catch(e){dbDoc=null}
+  })();
+
+  /* ---------- stan aplikacji ---------- */
+  var S=null,me=0,mode=null,sel=[],callK=false,choice=null,botLv=profile.lv,cur='kakao';
+  var R=null,room=null,code='',myPeer=null,timers=[],bt=0,connected=false,settled={},lastRes=null,auto=false,autoT=0;
+
+  function G(){return GAMES[S?S.g:cur]}
+  function oppName(){
+    if(mode!=='local')return 'Kolega';
+    if(S&&S.g==='wojna')return 'Komputer';
+    return 'Komputer · '+LV[botLv].n;
+  }
+  function toast(t){
+    var el=$('#toast');el.textContent=t;el.hidden=false;
+    clearTimeout(toast.t);toast.t=setTimeout(function(){el.hidden=true},2600);
+  }
+  var SCREENS=['menu','play','lobby','rules','shop','work','game'];
+  function show(id){SCREENS.forEach(function(s){$('#'+s).hidden=s!==id});window.scrollTo(0,0)}
+  function skinOf(p){
+    if(p===me)return profile.skin;
+    if(mode==='local')return S&&S.g==='wojna'?WOJNA.skin:LV[botLv].skin;
+    var s=S&&S.sk&&S.sk[p];return SKINS[s]?s:'cocoa';
+  }
+  function cardEl(n,tag,cls,skin){
+    var r=rname(rk(n)),s=SY[su(n)];
+    return '<'+tag+' class="card sk-'+skin+(isRed(n)?' red':'')+(cls?' '+cls:'')+'" data-n="'+n+'" aria-label="'+r+' '+SN[su(n)]+'"'+(tag==='button'?' type="button"':'')+'>'+
+      '<span class="tl"><b>'+r+'</b><i>'+s+'</i></span><span class="mid">'+s+'</span></'+tag+'>';
+  }
+  function backEl(skin,cls,style){return '<div class="back sk-'+skin+(cls?' '+cls:'')+'"'+(style?' style="'+style+'"':'')+'></div>'}
+
+  /* wynik partii: ranking + monety */
+  function settle(){
+    if(!S||S.win<0||!S.id||settled[S.id]||!mode)return;
+    settled[S.id]=1;
+    var won=S.win===me;
+    var opp=(S.rt&&typeof S.rt[1-me]==='number')?S.rt[1-me]:0;
+    var d=elo(profile.rating,opp,won);
+    var old=profile.rating;
+    profile.rating=Math.min(5000,Math.max(0,old+d));
+    var jb=curJob(),bc=0;
+    if(won)bc=mode==='local'?(S.g==='wojna'?WOJNA.c:LV[botLv].c):onlineCoins(opp);
+    var coins=won?Math.round(bc*(jb?jb.x:1)):0;
+    profile.coins+=coins;
+    if(won)profile.wins++;else profile.losses++;
+    lastRes={id:S.id,d:profile.rating-old,coins:coins,base:bc,x:jb?jb.x:1,job:jb?jb.n:''};
+    save();
+    if(mode==='guest'&&room)room.emit('hello',{sk:profile.skin,rt:profile.rating}).catch(function(){});
+  }
+  function renderProfile(){
+    $('#profR').textContent=profile.rating;
+    $('#profTier').textContent=tier(profile.rating);
+    $('#profCoins').textContent=profile.coins;
+    $('#profWL').textContent='Wygrane '+profile.wins+' · Przegrane '+profile.losses;
+    $('#gProf').textContent='Ty: '+profile.rating+' · '+tier(profile.rating);
+    $('#shopCoins').textContent=profile.coins;
+    $('#workCoins').textContent=profile.coins;
+    var jb=curJob();
+    $('#mWorkSub').textContent=jb?jb.n+' ×'+xs(jb.x):'Znajdź zatrudnienie';
+  }
+  function xs(x){return String(x).replace('.',',')}
+
+  /* ---------- praca ---------- */
+  function renderWork(){
+    var jb=curJob();
+    $('#workNote').textContent='Każda praca mnoży monety, które dostajesz za wygraną partię w każdej grze (z komputerem i online). Im wyższy ranking, tym lepsza posada. Przykład: wygrana z Łatwym to 20 monet, a jako cukiernik 20 × 3 = 60.'+(jb?' Teraz pracujesz jako: '+jb.n+' (×'+xs(jb.x)+').':' Teraz nigdzie nie pracujesz (×1).');
+    $('#jobs').innerHTML=JOBS.map(function(j,i){
+      var active=jb===j,locked=profile.rating<j.r,btn;
+      if(active)btn='<button class="btn" disabled>Pracujesz tu</button>';
+      else if(locked)btn='<button class="btn" disabled>Ranking '+j.r+'</button>';
+      else btn='<button class="btn primary" data-job="'+i+'">Zatrudnij się</button>';
+      return '<div class="job'+(active?' active':'')+(locked?' locked':'')+'"><div><b>'+j.n+'</b><br><span>Mnożnik monet ×'+xs(j.x)+(j.r?' · od rankingu '+j.r:' · bez wymagań')+'</span></div>'+btn+'</div>';
+    }).join('');
+  }
+  $('#jobs').addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b||b.dataset.job===undefined)return;
+    var i=+b.dataset.job,j=JOBS[i];
+    if(j&&profile.rating>=j.r){profile.job=i;save();toast('Zatrudniono: '+j.n+' (×'+xs(j.x)+')')}
+    renderWork();
+  });
+
+  /* ---------- zasady ---------- */
+  var RULES={
+    kakao:{n:'Kakao',h:'<h3>Kakao</h3><ul>'+
+      '<li>Każdy dostaje 5 kart. Kładziesz kartę w ten sam <b>kolor</b> albo o tej samej <b>wartości</b> co karta na stosie. Kto pierwszy pozbędzie się kart, wygrywa.</li>'+
+      '<li><b>2 i 3:</b> przeciwnik dobiera 2 lub 3 karty. Może odbić własną 2, 3 albo królem ♥/♠, wtedy liczby się sumują.</li>'+
+      '<li><b>K♥ i K♠:</b> przeciwnik dobiera 5 kart (odbicie jak wyżej).</li>'+
+      '<li><b>4:</b> przeciwnik czeka, a ty grasz jeszcze raz.</li>'+
+      '<li><b>Walet:</b> żądasz wartości od 5 do 10. Przeciwnik musi ją położyć albo położyć waleta. Inaczej dobiera.</li>'+
+      '<li><b>As:</b> wybierasz nowy kolor.</li>'+
+      '<li><b>Dama:</b> pasuje na wszystko, a na nią pasuje wszystko.</li>'+
+      '<li>Możesz zagrać naraz kilka kart tej samej wartości.</li>'+
+      '<li>Jeśli nie masz ruchu, dobierasz kartę. Gdy da się ją zagrać, zagraj ją albo spasuj.</li>'+
+      '<li>Gdy po ruchu zostaje ci <b>jedna karta</b>, włącz przycisk KAKAO! przed zagraniem. Inaczej dobierasz 2 karty.</li></ul>'},
+    koker:{n:'Koker',h:'<h3>Koker</h3><p>Kakaowy poker we dwóch. Grasz z komputerem albo z kolegą.</p><ul>'+
+      '<li>Każdy zaczyna z <b>1000 żetonów</b>. Wygrywa ten, kto zabierze przeciwnikowi wszystkie żetony.</li>'+
+      '<li>W każdym rozdaniu dostajesz <b>2 karty</b>, które widzisz tylko ty. Na stół wychodzi <b>5 wspólnych kart</b>: najpierw 3, potem 1, potem jeszcze 1.</li>'+
+      '<li>Przed kartami gracze dają <b>ciemne</b>: rozdający 10, drugi 20. Co 6 rozdań ciemne się podwajają.</li>'+
+      '<li>Po każdym wyjściu kart jest licytacja: <b>Czekam</b> (nic nie dokładasz), <b>Sprawdzam</b> (wyrównujesz), <b>Podbijam</b> (dokładasz więcej), <b>Pas</b> (oddajesz pulę) albo <b>Va banque</b> (wszystkie żetony).</li>'+
+      '<li>Na końcu każdy składa najlepszy układ z 5 kart, biorąc swoje 2 i 5 ze stołu. Lepszy układ zabiera pulę, a przy remisie pula się dzieli.</li></ul>'+
+      '<h3>Układy od najsłabszego</h3><ol>'+
+      '<li><b>Wysoka karta</b>: nic nie pasuje, liczy się najwyższa karta.</li>'+
+      '<li><b>Para</b>: dwie karty tej samej wartości.</li>'+
+      '<li><b>Dwie pary</b>.</li>'+
+      '<li><b>Trójka</b>: trzy takie same.</li>'+
+      '<li><b>Strit</b>: pięć kart po kolei, np. 5 6 7 8 9. As może być na początku (A 2 3 4 5) albo na końcu.</li>'+
+      '<li><b>Kolor</b>: pięć kart w jednym kolorze.</li>'+
+      '<li><b>Full</b>: trójka i para.</li>'+
+      '<li><b>Kareta</b>: cztery takie same.</li>'+
+      '<li><b>Poker</b>: strit w jednym kolorze. Najlepszy układ.</li></ol>'},
+    kan:{n:'Kan',h:'<h3>Kan</h3><p>Kakaowa wersja gry w Pana. Grasz z komputerem albo z kolegą.</p><ul>'+
+      '<li>Gra się <b>24 kartami</b>: od 9 do asa. Każdy dostaje <b>12 kart</b>.</li>'+
+      '<li>Zaczyna ten, kto ma <b>9♥</b>. Kładzie ją na stół i może od razu dołożyć pozostałe dziewiątki.</li>'+
+      '<li>Potem na zmianę kładziecie kartę <b>równą albo wyższą</b> od wierzchniej karty na stosie. Kolor nie ma znaczenia: 9 &lt; 10 &lt; J &lt; Q &lt; K &lt; A.</li>'+
+      '<li>Zamiast jednej karty możesz położyć naraz <b>karetę</b> (4 takie same), jeśli nie jest niższa od wierzchu.</li>'+
+      '<li>Jeśli nie możesz albo nie chcesz kłaść, <b>bierzesz 3 wierzchnie karty</b> ze stosu. 9♥ na spodzie zostaje zawsze. Wtedy ruch ma przeciwnik.</li>'+
+      '<li>Kto pierwszy pozbędzie się kart, wygrywa. Ten, komu zostały karty, zostaje <b>Kanem</b>.</li></ul>'},
+    wojna:{n:'Wojna kakaowa',h:'<h3>Wojna kakaowa</h3><ul>'+
+      '<li>Talia dzieli się na pół: każdy ma <b>26 kart</b> w zakrytym stosiku.</li>'+
+      '<li>Obaj klikacie <b>Odkryj kartę</b>. Wyższa karta zabiera obie i wkłada je pod swój stosik. Najsłabsza jest 2, potem 3 … 10, J, Q, K, a najmocniejszy jest <b>As</b>. Kolor nie ma znaczenia.</li>'+
+      '<li>Gdy karty są równe, wybucha <b>wojna</b>: każdy kładzie jedną kartę zakrytą i jedną odkrytą. Wyższa odkryta zabiera wszystko ze stołu. Przy kolejnym remisie wojna trwa dalej.</li>'+
+      '<li>Przegrywa ten, komu skończą się karty, także w trakcie wojny.</li>'+
+      '<li>Po <b>400 rundach</b> wygrywa ten, kto ma więcej kart.</li>'+
+      '<li>Przycisk <b>Automat</b> sam odkrywa karty za ciebie, gdy nie chce ci się klikać.</li></ul>'},
+    money:{n:'Ranking i monety',h:'<h3>Ranking i monety</h3><ul>'+
+      '<li>Ranking kakao jest jeden dla wszystkich gier. Każda partia zmienia go jak w szachach: wygrana z mocniejszym daje więcej. Wygrana zawsze daje co najmniej +10.</li>'+
+      '<li>Monety za wygraną z komputerem: Łatwy 20, Normalny 40, Trudny 80, Koszmarny 160 (w Kakao, Kokerze i Kanie). Wojna kakaowa daje 30.</li>'+
+      '<li>Online dostajesz tym więcej, im wyższy ranking ma przeciwnik: od 20 do 220 monet.</li>'+
+      '<li><b>Praca</b> mnoży monety przy każdej wygranej: np. 20 monet jako cukiernik to 60.</li>'+
+      '<li>Monety wydajesz w <b>Sklepie</b> na skórki talii. Skórka działa we wszystkich grach.</li>'+
+      '<li>Poddanie się w trakcie partii liczy się jako przegrana.</li>'+
+      '<li><b>Gra online:</b> jedna osoba klika „Stwórz grę” i podaje kod, druga klika „Dołącz” i go wpisuje. Kolega musi mieć dostęp do tej strony.</li></ul>'}
+  };
+  var ruleTab='kakao';
+  function renderRules(){
+    $('#ruleTabs').innerHTML=['kakao','koker','kan','wojna','money'].map(function(k){
+      return '<button class="btn" data-rt="'+k+'" aria-pressed="'+(k===ruleTab)+'">'+RULES[k].n+'</button>';
+    }).join('');
+    $('#ruleBox').innerHTML=RULES[ruleTab].h;
+  }
+  $('#ruleTabs').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;ruleTab=b.dataset.rt;renderRules()});
+
+  /* ---------- wybór gry i poczekalnia ---------- */
+  function renderGames(){
+    $('#games').innerHTML=GORDER.map(function(k){
+      var g=GAMES[k];
+      return '<button class="gcard" data-g="'+k+'"><div class="fan">'+g.fan.map(function(n){return cardEl(n,'div','',profile.skin)}).join('')+'</div><div><b>'+g.n+'</b><span>'+g.d+'</span></div></button>';
+    }).join('');
+  }
+  $('#games').addEventListener('click',function(e){var b=e.target.closest('[data-g]');if(!b)return;cur=b.dataset.g;renderLobby();show('lobby')});
+  function renderLobby(){
+    var g=GAMES[cur];
+    $('#lTitle').textContent=g.n;
+    $('#lBotH').textContent='Gra z komputerem';
+    $('#lvSeg').hidden=!g.lv;
+    if(g.lv){
+      $('#lvSeg').innerHTML=LV.map(function(l,i){return '<button class="btn" data-lv="'+i+'" aria-pressed="'+(i===botLv)+'">'+l.n+'</button>'}).join('');
+      $('#lvNote').textContent=LVD[cur][botLv]+' Wygrana: '+LV[botLv].c+' monet (razy mnożnik pracy). Ranking przeciwnika: '+LV[botLv].r+'.';
+    }else{
+      $('#lvNote').textContent='Tu nie ma poziomów: wygrywa szczęście. Wygrana: '+WOJNA.c+' monet (razy mnożnik pracy).';
+    }
+  }
+  $('#lvSeg').addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b)return;
+    botLv=+b.dataset.lv;profile.lv=botLv;save();renderLobby();
+  });
+  $('#lRules').addEventListener('click',function(){ruleTab=cur;renderRules();show('rules')});
+
+  document.addEventListener('click',function(e){
+    var b=e.target.closest('[data-go]');if(!b)return;
+    var to=b.dataset.go;
+    if(to==='play')renderGames();
+    show(to);
+  });
+  $('#mPlay').addEventListener('click',function(){renderGames();show('play')});
+  $('#mWork').addEventListener('click',function(){renderWork();show('work')});
+  $('#mShop').addEventListener('click',function(){renderShop();show('shop')});
+  $('#mRules').addEventListener('click',function(){renderRules();show('rules')});
+
+  /* ---------- rysowanie: wspólne ---------- */
+  function render(){
+    renderProfile();
+    var waiting=!S;
+    $('#wait').hidden=!waiting;
+    ['kakao','koker','kan','wojna'].forEach(function(k){$('#t'+k[0].toUpperCase()+k.slice(1)).hidden=waiting||S.g!==k});
+    $('#codeChip').hidden=!(mode==='host'||mode==='guest');
+    $('#codeTxt').textContent=code;
+    $('#dot').className='dot'+(connected&&(S||mode==='guest')?' on':'');
+    $('#bMenu').textContent=(S&&S.win<0&&S.v>1)?'Poddaj się':'← Menu';
+    if(waiting){
+      $('#waitCode').textContent=code;
+      $('#waitMsg').textContent=mode==='host'?'Czekam na kolegę…':'Szukam gry…';
+      $('#waitHelp').textContent=mode==='host'
+        ?'Gra: '+GAMES[cur].n+'. Kolega otwiera tę samą stronę, wchodzi w Graj, wybiera dowolną grę, klika „Dołącz” i wpisuje ten kod.'
+        :'Jeśli to trwa długo, sprawdź kod i poproś kolegę o nową grę.';
+      $('#bCopy').hidden=mode!=='host';
+      $('#over').hidden=true;
+      return;
+    }
+    settle();
+    if(S.g==='kakao')renderKakao();
+    else if(S.g==='koker')renderKoker();
+    else if(S.g==='kan')renderKan();
+    else renderWojna();
+    if(S.win>=0){
+      var won=S.win===me;
+      $('#overT').textContent=won?'Wygrałeś!':'Wygrywa: '+oppName();
+      var r=lastRes&&lastRes.id===S.id?lastRes:null,h='';
+      if(S.g==='wojna'&&S.ev&&S.ev.lim)h+='Po '+W_LIMIT+' rundach liczy się, kto ma więcej kart.<br>';
+      if(r)h+='<span class="'+(r.d>=0?'up':'down')+'">Ranking '+(r.d>=0?'+':'−')+Math.abs(r.d)+' → '+profile.rating+'</span>'+(r.coins?' · <span class="up">+'+r.coins+' monet'+(r.x!==1?' ('+r.base+' × '+xs(r.x)+', '+r.job+')':'')+'</span>':'');
+      $('#overR').innerHTML=h;
+      clearTimeout(render.ot);
+      if($('#over').hidden)render.ot=setTimeout(function(){if(S&&S.win>=0)$('#over').hidden=false},S.g==='kakao'?0:1400);
+    }else{clearTimeout(render.ot);$('#over').hidden=true}
+  }
+
+  /* ---------- rysowanie: Kakao ---------- */
+  var anim={id:'',key:'',oppN:0,hand:{}};
+  function kMyTurn(){return !!S&&S.g==='kakao'&&S.win<0&&S.turn===me}
+  function allowed(n){
+    if(!kMyTurn())return false;
+    if(S.drew)return sel.length===0&&n===S.dn&&legal(S,n);
+    if(sel.length===0)return legal(S,n);
+    return rk(n)===rk(sel[0])&&sel.indexOf(n)<0;
+  }
+  function evText(){
+    var e=S&&S.ev;if(!e)return 'Powodzenia!';
+    var who=e.p===me?'Ty':oppName(),t;
+    if(e.a==='play'){
+      t=e.c.map(cname).join(' ');
+      if(e.dem)t+=' · żąda '+rname(e.dem);
+      if(e.suit!==undefined)t+=' · kolor '+SY[e.suit];
+      if(e.pen)t+=' · brak KAKAO, +2 karty';
+    }else if(e.a==='draw')t='dobiera '+e.n+' '+plural(e.n);
+    else t='pas';
+    return who+': '+t;
+  }
+  function renderKakao(){
+    var mine=S.h[me],opp=S.h[1-me],os=skinOf(1-me),ms=skinOf(me);
+    $('#oppName').textContent=oppName();
+    $('#oppCount').textContent=opp.length+' '+pluralN(opp.length);
+    var same=anim.id===S.id,oppGrew=same&&opp.length>anim.oppN;
+    $('#backs').innerHTML=opp.slice(0,14).map(function(_,i,arr){return backEl(os,oppGrew&&i===arr.length-1?'deal-o':'')}).join('');
+    $('#deck').innerHTML=backEl(ms);
+    $('#deckCount').textContent='Talia: '+S.d.length;
+    var ts=S.tp<0?ms:skinOf(S.tp);
+    $('#topCard').innerHTML=cardEl(kTop(S),'div','top',ts);
+    var tc=$('#topCard .card'),key=S.id+':'+S.t.length;
+    tc.style.setProperty('--rot',((S.t.length*37)%13-6)+'deg');
+    if(same&&anim.key!==key&&S.ev&&S.ev.a==='play')tc.classList.add(S.ev.p===me?'fly-me':'fly-opp');
+    var chips='';
+    if(S.pend>0)chips+='<span class="chip warn">Dobierasz '+S.pend+'</span>';
+    if(S.dem)chips+='<span class="chip warn">Żądanie: '+rname(S.dem)+'</span>';
+    if(S.suit>=0)chips+='<span class="chip'+(S.suit===1||S.suit===2?' red':'')+'">Kolor: '+SY[S.suit]+'</span>';
+    $('#chips').innerHTML=chips;
+    $('#msg').textContent=evText();
+    var mt=kMyTurn();
+    var tEl=$('#turn');tEl.className='turn'+(mt?' mine':'');
+    tEl.textContent=S.win>=0?'Koniec gry':(mt?(S.drew?'Zagraj dobraną kartę albo spasuj':'Twój ruch'):'Ruch: '+oppName());
+    var sorted=mine.slice().sort(function(a,b){return su(a)-su(b)||rk(a)-rk(b)});
+    $('#hand').innerHTML=sorted.map(function(n){
+      var on=sel.indexOf(n)>=0,ok=allowed(n);
+      var isNew=same&&!anim.hand[n];
+      return cardEl(n,'button',(on?'sel':'')+(mt&&!on&&!ok?' dim':'')+(isNew?' deal':''),ms);
+    }).join('');
+    anim.id=S.id;anim.key=key;anim.oppN=opp.length;anim.hand={};mine.forEach(function(n){anim.hand[n]=1});
+    $('#deck').disabled=!(mt&&!S.drew);
+    var bp=$('#bPlay');bp.disabled=!(mt&&sel.length);bp.textContent='Zagraj'+(sel.length>1?' ('+sel.length+')':'');
+    var bd=$('#bDraw');bd.disabled=!(mt&&!S.drew);bd.textContent=S.pend>0?'Dobierz '+S.pend:'Dobierz';
+    $('#bPass').hidden=!(mt&&S.drew);
+    var needK=mt&&sel.length>0&&mine.length-sel.length===1;
+    var bk=$('#bK');bk.hidden=!needK;bk.setAttribute('aria-pressed',String(callK));
+    bk.className='btn kakao'+(needK?' need':'');
+    $('#choice').hidden=!choice;
+  }
+
+  /* ---------- rysowanie: Koker ---------- */
+  var kAnim={id:'',bn:0};
+  function kokText(){
+    var e=S.ev;
+    if(S.ph==='end'||!e)return S.ph==='bet'&&!e?'Rozdanie '+S.hn+'. Ciemne '+kokBB(S)/2+'/'+kokBB(S)+'.':'';
+    var who=e.p===me?'Ty':oppName();
+    if(e.a==='check')return who+': czekam';
+    if(e.a==='call')return who+': sprawdzam '+e.x;
+    if(e.a==='raise')return who+': podbijam do '+e.to;
+    if(e.a==='allin')return who+': va banque!';
+    if(e.a==='fold')return who+': pas';
+    return '';
+  }
+  function renderKoker(){
+    var o=1-me,ms=skinOf(me),os=skinOf(o),pot=S.pot+S.bet[0]+S.bet[1];
+    $('#kOppName').textContent=oppName();
+    $('#kOppSt').textContent=S.st[o];
+    $('#kMySt').textContent=S.st[me];
+    var reveal=S.ph==='end'&&S.res&&S.res.sh;
+    var bc=reveal?S.res.bc:[[],[]];
+    function isBest(n,p){return reveal&&(S.res.w===p||S.res.w===2)&&bc[p].indexOf(n)>=0}
+    $('#kOpp').innerHTML=S.h[o].map(function(n){return reveal?cardEl(n,'div',isBest(n,o)?'best':'',os):backEl(os)}).join('');
+    $('#kMine').innerHTML=S.h[me].map(function(n){return cardEl(n,'div',isBest(n,me)?'best':'',ms)}).join('');
+    var same=kAnim.id===S.id;
+    var bh='';
+    for(var i=0;i<5;i++){
+      if(i<S.b.length){var n=S.b[i];bh+=cardEl(n,'div',(isBest(n,0)||isBest(n,1)?'best':'')+(same&&i>=kAnim.bn?' deal':''),'cocoa')}
+      else bh+='<div class="slot"></div>';
+    }
+    $('#kBoard').innerHTML=bh;
+    kAnim.id=S.id;kAnim.bn=S.b.length;
+    $('#kOppBet').textContent=S.bet[o]?'Stawia '+S.bet[o]:'';
+    $('#kMyBet').textContent=S.bet[me]?'Stawiasz '+S.bet[me]:'';
+    var chips='<span class="chip gold">Pula: '+pot+'</span><span class="chip">Ciemne '+kokBB(S)/2+'/'+kokBB(S)+'</span><span class="chip">Rozdanie '+S.hn+'</span>';
+    if(S.dl===me)chips+='<span class="chip">Rozdajesz</span>';
+    $('#kChips').innerHTML=chips;
+    $('#kMsg').textContent=kokText();
+    var mh=best(S.h[me].concat(S.b));
+    $('#kMyHand').textContent=mh?' · masz: '+HANDN[catOf(mh.v)]:'';
+    var mt=S.win<0&&S.ph==='bet'&&S.turn===me;
+    var tEl=$('#kTurn');tEl.className='turn'+(mt?' mine':'');
+    tEl.textContent=S.win>=0?'Koniec gry':(S.ph==='end'?'Koniec rozdania':(mt?'Twój ruch':'Ruch: '+oppName()));
+    var tc=S.bet[o]-S.bet[me];
+    $('#kActs').hidden=!mt;
+    $('#kFold').hidden=tc<=0;
+    $('#kCall').textContent=tc>0?(tc>=S.st[me]?'Sprawdzam (va banque '+S.st[me]+')':'Sprawdzam '+tc):'Czekam';
+    var max=S.bet[me]+S.st[me],canR=mt&&S.st[o]>0&&max>S.bet[o];
+    $('#kRaise').hidden=!canR;
+    if(canR){
+      var min=Math.min(max,S.bet[o]+S.mr),rng=$('#kRng');
+      var step=Math.max(1,Math.round(kokBB(S)/2));
+      if(+rng.min!==min||+rng.max!==max){rng.min=min;rng.max=max;rng.step=step;rng.value=Math.min(max,Math.max(min,+rng.value||min))}
+      if(min===max){rng.disabled=true}else rng.disabled=false;
+      kRangeLbl();
+    }
+    var end=S.ph==='end'&&S.res;
+    $('#kNext').hidden=!(end&&S.win<0);
+    if(end){
+      var r=S.res,t;
+      if(r.w===2)t='Remis, pula '+r.pot+' dzielona';
+      else t=(r.w===me?'Zabierasz pulę '+r.pot:oppName()+' zabiera pulę '+r.pot);
+      $('#kResT').textContent=t;
+      $('#kResD').textContent=r.sh?('Ty: '+r.n[me]+' · '+oppName()+': '+r.n[o]):(r.w===me?'Przeciwnik spasował.':'Spasowałeś.');
+      if(S.win<0)$('#kMsg').textContent='';
+    }
+  }
+  function kRangeLbl(){var v=+$('#kRng').value,max=+$('#kRng').max;$('#kRaiseB').textContent=v>=max?'Va banque '+v:'Podbij do '+v}
+  $('#kRng').addEventListener('input',kRangeLbl);
+  $('#kFold').addEventListener('click',function(){dispatch({k:'fold'})});
+  $('#kCall').addEventListener('click',function(){dispatch({k:'call'})});
+  $('#kRaiseB').addEventListener('click',function(){dispatch({k:'raise',to:Math.round(+$('#kRng').value)})});
+  $('#kRaise').addEventListener('click',function(e){
+    var b=e.target.closest('[data-q]');if(!b||!S||S.g!=='koker')return;
+    var o=1-me,pot=S.pot+S.bet[0]+S.bet[1],max=S.bet[me]+S.st[me],min=Math.min(max,S.bet[o]+S.mr),to;
+    if(b.dataset.q==='all')to=max;
+    else to=S.bet[o]+Math.round(pot*(b.dataset.q==='half'?.5:1));
+    to=Math.max(min,Math.min(max,to));
+    dispatch({k:'raise',to:to});
+  });
+  $('#kNextB').addEventListener('click',function(){dispatch({k:'next'})});
+
+  /* ---------- rysowanie: Kan ---------- */
+  var nAnim={id:'',key:'',oppN:0,hand:{}};
+  function nMyTurn(){return !!S&&S.g==='kan'&&S.win<0&&S.turn===me}
+  function nAllowed(n){
+    if(!nMyTurn()||sel.indexOf(n)>=0)return false;
+    if(!S.t.length)return rk(n)===9;
+    if(!sel.length)return kanLegal(S,n);
+    return rk(n)===rk(sel[0]);
+  }
+  function renderKan(){
+    var mine=S.h[me],opp=S.h[1-me],os=skinOf(1-me),ms=skinOf(me);
+    $('#nOppName').textContent=oppName();
+    $('#nOppCount').textContent=opp.length+' '+pluralN(opp.length);
+    var same=nAnim.id===S.id,oppGrew=same&&opp.length>nAnim.oppN;
+    $('#nBacks').innerHTML=opp.slice(0,16).map(function(_,i,arr){return backEl(os,oppGrew&&i>=arr.length-3&&i>=nAnim.oppN?'deal-o':'')}).join('');
+    var key=S.id+':'+S.t.length+':'+(S.t.length?kanTop(S):'');
+    if(S.t.length){
+      $('#nTop').innerHTML=cardEl(kanTop(S),'div','top',skinOf(S.tp<0?me:S.tp));
+      var tc=$('#nTop .card');
+      tc.style.setProperty('--rot',((S.t.length*37)%13-6)+'deg');
+      if(same&&nAnim.key!==key&&S.ev&&S.ev.a==='play')tc.classList.add(S.ev.p===me?'fly-me':'fly-opp');
+    }else $('#nTop').innerHTML='<div class="slot" style="display:grid;place-items:center;color:var(--muted);font:600 1rem var(--f-disp)">9♥</div>';
+    $('#nPileN').textContent=S.t.length?'Stos: '+S.t.length+' '+pluralN(S.t.length):'Stos pusty';
+    var e=S.ev,m='Zaczyna ten, kto ma 9♥.';
+    if(e){var who=e.p===me?'Ty':oppName();m=e.a==='play'?who+': '+e.c.map(cname).join(' '):who+': bierze '+e.n+' '+plural(e.n)}
+    $('#nMsg').textContent=m;
+    var mt=nMyTurn(),tEl=$('#nTurn');tEl.className='turn'+(mt?' mine':'');
+    tEl.textContent=S.win>=0?'Koniec gry':(mt?(S.t.length?'Twój ruch: połóż równą lub wyższą':'Połóż 9♥'):'Ruch: '+oppName());
+    var sorted=mine.slice().sort(function(a,b){return rk(a)-rk(b)||su(a)-su(b)});
+    $('#nHand').innerHTML=sorted.map(function(n){
+      var on=sel.indexOf(n)>=0,ok=nAllowed(n);
+      return cardEl(n,'button',(on?'sel':'')+(mt&&!on&&!ok?' dim':'')+(same&&!nAnim.hand[n]?' deal':''),ms);
+    }).join('');
+    nAnim.id=S.id;nAnim.key=key;nAnim.oppN=opp.length;nAnim.hand={};mine.forEach(function(n){nAnim.hand[n]=1});
+    var okSet=mt&&kanOkSet(S,sel,mine);
+    var bp=$('#nPlay');bp.disabled=!okSet;
+    bp.textContent=sel.length>1?'Zagraj ('+sel.length+')':'Zagraj';
+    if(mt&&S.t.length&&sel.length>1&&sel.length<4)bp.textContent='Kareta to 4 karty';
+    var bt2=$('#nTake'),k=Math.min(3,S.t.length-1);
+    bt2.disabled=!(mt&&k>0);
+    bt2.textContent=k>0?'Weź '+k+' '+plural(k):'Weź karty';
+  }
+  $('#nHand').addEventListener('click',function(e){
+    var b=e.target.closest('.card');if(!b||!nMyTurn())return;
+    var n=+b.dataset.n,i=sel.indexOf(n);
+    if(i>=0)sel.splice(i,1);
+    else if(nAllowed(n))sel.push(n);
+    else if(kanLegal(S,n)||(!S.t.length&&rk(n)===9))sel=[n];
+    if(!S.t.length&&sel.length&&sel.indexOf(NINE_H)<0)sel.unshift(NINE_H);
+    render();
+  });
+  $('#nPlay').addEventListener('click',function(){if(nMyTurn()&&sel.length)dispatch({k:'play',c:sel.slice()})});
+  $('#nTake').addEventListener('click',function(){if(nMyTurn())dispatch({k:'take'})});
+
+  /* ---------- rysowanie: Wojna ---------- */
+  var wAnim={id:'',rn:-1};
+  function pileEl(n,skin){
+    var h='',k=Math.min(6,Math.ceil(n/5));
+    for(var i=0;i<k;i++)h+=backEl(skin,'','top:'+(k-1-i)*1.5+'px;left:'+i*1.5+'px');
+    return h;
+  }
+  function renderWojna(){
+    var o=1-me,ms=skinOf(me),os=skinOf(o);
+    $('#wOppName').textContent=oppName();
+    $('#wOppN').textContent=S.p[o].length+' '+pluralN(S.p[o].length);
+    $('#wMyN').textContent=S.p[me].length+' '+pluralN(S.p[me].length);
+    $('#wOppPile').innerHTML=pileEl(S.p[o].length,os);
+    $('#wMyPile').innerHTML=pileEl(S.p[me].length,ms);
+    var fresh=wAnim.id!==S.id||wAnim.rn!==S.rn;
+    var tb=S.tb[0].length?S.tb:(S.last||[[],[]]),ev=S.ev,taking=!S.tb[0].length&&ev&&ev.a==='take';
+    function row(p,skin){
+      return tb[p].map(function(x,i,arr){
+        var last=i===arr.length-1;
+        var cls=(fresh&&last?'pop':'')+(taking&&ev.w===p&&last?' win':'');
+        return x.h?backEl(skin,fresh&&last?'pop':''):cardEl(x.n,'div',cls,skin);
+      }).join('');
+    }
+    $('#wOppRow').innerHTML=row(o,os);
+    $('#wMyRow').innerHTML=row(me,ms);
+    wAnim.id=S.id;wAnim.rn=S.rn;
+    var chips='<span class="chip">Runda '+S.rn+'/'+W_LIMIT+'</span>';
+    if(S.war)chips+='<span class="chip warn">WOJNA'+(S.war>1?' ×'+S.war:'')+'!</span>';
+    if(S.rdy[o]&&S.win<0)chips+='<span class="chip gold">'+oppName()+' gotowy</span>';
+    $('#wChips').innerHTML=chips;
+    var m='';
+    if(!ev)m='Klikaj „Odkryj kartę”. Wyższa karta bierze obie.';
+    else if(ev.a==='war')m='Remis '+rname(rk(ev.c[0]))+' na '+rname(rk(ev.c[1]))+'! Każdy kładzie kartę zakrytą i odkrytą.';
+    else if(ev.a==='take')m=(ev.w===me?'Zabierasz ':oppName()+' zabiera ')+ev.n+' '+plural(ev.n)+(ev.war?' po wojnie!':'');
+    else if(ev.a==='empty')m=(ev.p===me?'Skończyły ci się karty.':oppName()+': skończyły się karty.');
+    $('#wMsg').textContent=m;
+    var tot=S.p[0].length+S.p[1].length+S.tb[0].length+S.tb[1].length||52;
+    $('#wShare').style.width=Math.round(100*(S.p[me].length+(S.tb[me].length))/tot)+'%';
+    var fb=$('#wFlip');
+    fb.disabled=!(S.win<0&&!S.rdy[me]);
+    fb.textContent=S.rdy[me]&&S.win<0?'Czekam na '+(mode==='local'?'komputer':'kolegę')+'…':(S.war?'Wojna: odkryj!':'Odkryj kartę');
+    $('#wAuto').setAttribute('aria-pressed',String(auto));
+    autoTick();
+  }
+  function autoTick(){
+    clearTimeout(autoT);
+    if(!auto||!S||S.g!=='wojna'||S.win>=0||S.rdy[me])return;
+    autoT=setTimeout(function(){if(auto&&S&&S.g==='wojna'&&S.win<0&&!S.rdy[me])dispatch({k:'flip'})},S.war?1100:650);
+  }
+  $('#wFlip').addEventListener('click',function(){dispatch({k:'flip'})});
+  $('#wAuto').addEventListener('click',function(){auto=!auto;render()});
+
+  /* ---------- wykonywanie ruchów ---------- */
+  function bc(){if(room&&S)room.emit('state',S).catch(function(){})}
+  function botOpts(g){
+    if(g==='wojna')return {sk:[profile.skin,WOJNA.skin],rt:[profile.rating,WOJNA.r]};
+    return {sk:[profile.skin,LV[botLv].skin],rt:[profile.rating,LV[botLv].r]};
+  }
+  function freshGame(){
+    var v=S?S.v:0,g=S.g;
+    if(mode==='local'){var o=botOpts(g);if(g==='kakao')o.first=Math.floor(Math.random()*2);S=GAMES[g].nw(o)}
+    else S=GAMES[g].nw({gp:S.gp,sk:[profile.skin,S.sk[1]],rt:[profile.rating,S.rt[1]],first:Math.floor(Math.random()*2)});
+    S.v=v+1;
+  }
+  function dispatch(a){
+    if(!S)return;
+    sel=[];callK=false;choice=null;
+    if(mode==='guest'){
+      if(!room)return;
+      a.v=S.v;a.sk=profile.skin;a.rt=profile.rating;
+      room.emit('act',a).catch(function(){toast('Nie udało się wysłać ruchu')});
+      render();return;
+    }
+    if(a.k==='again'){
+      if(S.win<0)return;
+      freshGame();
+    }else{
+      if(S.win>=0)return;
+      var res=GAMES[S.g].act(S,me,a);
+      if(!res){toast('Tak nie wolno');render();return}
+      S=res;S.v++;
+    }
+    render();
+    if(mode==='host')bc();
+    if(mode==='local')botSchedule();
+  }
+  function botSchedule(){
+    clearTimeout(bt);
+    if(mode!=='local'||!S||S.win>=0)return;
+    var g=GAMES[S.g];
+    if(!g.botWants(S))return;
+    bt=setTimeout(function(){
+      if(mode!=='local'||!S||S.win>=0||!g.botWants(S))return;
+      var res=g.act(S,1,g.bot(S,botLv))||g.act(S,1,g.fallback(S));
+      if(res){S=res;S.v++}
+      render();botSchedule();
+    },g.delay);
+  }
+
+  /* ---------- Kakao: interfejs ---------- */
+  function showChoice(r,ids){
+    var el=$('#choice'),h;
+    if(r===11){
+      h='<h2>Jakiej wartości żądasz?</h2><div class="row">'+[5,6,7,8,9,10].map(function(x){return '<button class="btn" data-dem="'+x+'">'+x+'</button>'}).join('')+'</div>';
+    }else{
+      h='<h2>Jaki kolor wybierasz?</h2><div class="row">'+[0,1,2,3].map(function(s){return '<button class="btn'+(s===1||s===2?' red':'')+'" data-suit="'+s+'" aria-label="'+SN[s]+'">'+SY[s]+'</button>'}).join('')+'</div>';
+    }
+    h+='<button class="btn" data-cancel="1">Anuluj</button>';
+    el.innerHTML=h;choice={ids:ids,r:r};render();
+  }
+  $('#choice').addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b||!choice)return;
+    if(b.dataset.cancel){choice=null;render();return}
+    var a={k:'play',c:choice.ids,kk:callK};
+    if(b.dataset.dem)a.dem=+b.dataset.dem;
+    else if(b.dataset.suit)a.suit=+b.dataset.suit;
+    else return;
+    dispatch(a);
+  });
+  $('#hand').addEventListener('click',function(e){
+    var b=e.target.closest('.card');if(!b||!kMyTurn())return;
+    var n=+b.dataset.n,i=sel.indexOf(n);
+    if(i>=0){sel.splice(i,1);if(!sel.length)callK=false}
+    else if(allowed(n))sel.push(n);
+    render();
+  });
+  $('#bPlay').addEventListener('click',function(){
+    if(!sel.length||!kMyTurn())return;
+    var r=rk(sel[0]);
+    if(r===11||r===14)showChoice(r,sel.slice());
+    else dispatch({k:'play',c:sel.slice(),kk:callK});
+  });
+  function draw(){if(kMyTurn()&&!S.drew)dispatch({k:'draw'})}
+  $('#bDraw').addEventListener('click',draw);
+  $('#deck').addEventListener('click',draw);
+  $('#bPass').addEventListener('click',function(){dispatch({k:'pass'})});
+  $('#bK').addEventListener('click',function(){callK=!callK;render()});
+
+  $('#bAgain').addEventListener('click',function(){$('#over').hidden=true;dispatch({k:'again'})});
+  $('#bOverMenu').addEventListener('click',leave);
+  $('#bMenu').addEventListener('click',leave);
+  $('#bCopy').addEventListener('click',function(){
+    function fallback(){toast('Kod: '+code)}
+    try{navigator.clipboard.writeText(code).then(function(){toast('Skopiowano kod')},fallback)}catch(e){fallback()}
+  });
+
+  /* ---------- sklep ---------- */
+  var shopTab='base';
+  function renderShop(){
+    var tabs=[{id:'base',n:'Podstawowe',ids:SKIN_ORDER}].concat(SHEETS.filter(function(s){return s.state>=0}).map(function(s){return {id:s.id,n:s.n,ids:s.ids}}));
+    if(!tabs.some(function(t){return t.id===shopTab}))shopTab='base';
+    $('#shopTabs').innerHTML=tabs.map(function(t){
+      var have=t.ids.filter(function(id){return profile.owned.indexOf(id)>=0}).length;
+      return '<button class="btn" data-tab="'+t.id+'" aria-pressed="'+(t.id===shopTab)+'">'+t.n+' '+have+'/'+t.ids.length+'</button>';
+    }).join('');
+    var curT=tabs.filter(function(t){return t.id===shopTab})[0];
+    var sh=SHEETS.filter(function(s){return s.id===shopTab})[0];
+    if(sh&&sh.state===0){$('#skins').innerHTML='<p class="note">Ładuję skórki…</p>';$('#shopCoins').textContent=profile.coins;return}
+    $('#skins').innerHTML=curT.ids.map(function(id){
+      var s=SKINS[id],own=profile.owned.indexOf(id)>=0,isCur=profile.skin===id;
+      var btn;
+      if(isCur)btn='<button class="btn" disabled>Używasz</button>';
+      else if(own)btn='<button class="btn primary" data-pick="'+id+'">Wybierz</button>';
+      else if(profile.coins>=s.p)btn='<button class="btn primary" data-buy="'+id+'">Kup za '+s.p+'</button>';
+      else btn='<button class="btn" disabled>Brakuje '+(s.p-profile.coins)+' monet ('+s.p+')</button>';
+      return '<div class="skin'+(isCur?' cur':'')+'"><div class="prev">'+cardEl(25,'div','',id)+cardEl(5,'div','',id)+backEl(id)+'</div>'+
+        '<div class="info"><b>'+s.n+'</b><span>'+(own?'Twoja · ':'')+s.t+'</span></div>'+btn+'</div>';
+    }).join('');
+    $('#shopCoins').textContent=profile.coins;
+  }
+  $('#skins').addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b)return;
+    var buy=b.dataset.buy,pick=b.dataset.pick;
+    if(buy&&SKINS[buy]&&profile.owned.indexOf(buy)<0&&profile.coins>=SKINS[buy].p){
+      profile.coins-=SKINS[buy].p;profile.owned.push(buy);profile.skin=buy;save();toast('Kupiono: '+SKINS[buy].n);
+    }else if(pick&&profile.owned.indexOf(pick)>=0){
+      profile.skin=pick;save();
+    }
+    renderShop();
+  });
+  $('#shopTabs').addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b)return;
+    shopTab=b.dataset.tab;renderShop();
+  });
+
+  /* ---------- start gry, online ---------- */
+  function reset(){
+    clearTimeout(bt);clearTimeout(autoT);clearTimeout(render.ot);timers.forEach(clearInterval);timers=[];
+    if(room){try{room.leave()}catch(e){}}
+    room=null;S=null;mode=null;sel=[];callK=false;choice=null;code='';myPeer=null;connected=false;auto=false;
+    $('#over').hidden=true;
+  }
+  function leave(){
+    if(S&&S.win<0&&S.v>1&&mode){S.win=1-me;settle();toast('Poddanie liczy się jako przegrana')}
+    var g=S?S.g:cur;
+    reset();renderProfile();cur=g;renderLobby();show('lobby');
+  }
+  function genCode(){
+    var al='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',c='';
+    for(var i=0;i<4;i++)c+=al[Math.floor(Math.random()*al.length)];
+    return c;
+  }
+  $('#bLocal').addEventListener('click',function(){
+    reset();mode='local';me=0;
+    var o=botOpts(cur);if(cur==='kakao')o.first=0;
+    S=GAMES[cur].nw(o);S.v=1;
+    show('game');render();botSchedule();
+  });
+  async function openRoom(c){
+    var r=await R.join('kakao-'+c.toLowerCase());
+    room=r;connected=r.connected();
+    r.onConnection(function(ok){connected=ok;render()});
+    return r;
+  }
+  function takeInfo(d){
+    if(!d||!S)return;
+    if(typeof d.sk==='string'&&SKINS[d.sk])S.sk[1]=d.sk;
+    if(Number.isFinite(d.rt))S.rt[1]=Math.min(5000,Math.max(0,Math.round(d.rt)));
+  }
+  $('#bHost').addEventListener('click',async function(){
+    if(!R)return;
+    reset();mode='host';me=0;code=genCode();show('game');render();
+    var g=cur;
+    try{
+      var r=await openRoom(code);
+      r.on('hello',function(m){
+        if(m.isMe)return;
+        if(!S){S=GAMES[g].nw({gp:m.peer,sk:[profile.skin,'cocoa'],rt:[profile.rating,0]});S.v=1}
+        else if(m.peer!==S.gp&&S.v<=1){S.gp=m.peer}
+        if(m.peer===S.gp){takeInfo(m.data);bc();render()}
+      });
+      r.on('act',function(m){
+        if(m.isMe||!S||m.peer!==S.gp||!m.data)return;
+        var a=m.data;
+        takeInfo(a);
+        if(a.k==='again'){
+          if(S.win>=0)freshGame();
+        }else if(S.win<0){
+          var res=GAMES[S.g].act(S,1,a);
+          if(res){S=res;S.v++}
+        }
+        bc();render();
+      });
+      timers.push(setInterval(function(){if(S)bc()},4000));
+      render();
+    }catch(e){toast('Nie udało się utworzyć gry');leave()}
+  });
+  $('#bJoin').addEventListener('click',async function(){
+    var c=$('#code').value.toUpperCase().replace(/[^A-Z0-9]/g,'');
+    if(!R||c.length!==4){toast('Wpisz 4-znakowy kod');return}
+    reset();mode='guest';me=1;code=c;show('game');render();
+    try{
+      var r=await openRoom(c);
+      r.on('hello',function(m){if(m.sameTab)myPeer=m.peer});
+      r.on('state',function(m){
+        if(m.isMe||!m.data||!myPeer||m.data.gp!==myPeer||!GAMES[m.data.g])return;
+        if(S&&m.data.id===S.id&&m.data.v<S.v)return;
+        if(!S||m.data.v!==S.v){sel=[];callK=false;choice=null}
+        S=m.data;cur=S.g;render();
+      });
+      var hello=function(){if(!S)r.emit('hello',{sk:profile.skin,rt:profile.rating}).catch(function(){})};
+      hello();timers.push(setInterval(hello,2000));
+      setTimeout(function(){if(mode==='guest'&&!S)toast('Nie znaleziono gry o kodzie '+c)},12000);
+    }catch(e){toast('Nie udało się dołączyć');leave()}
+  });
+  $('#code').addEventListener('input',function(e){e.target.value=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'')});
+  $('#code').addEventListener('keydown',function(e){if(e.key==='Enter')$('#bJoin').click()});
+
+  renderProfile();loadSheets();
+  (async function(){
+    try{R=window.claude&&await window.claude.use('room')}catch(e){R=null}
+    if(R){
+      $('#bHost').disabled=false;$('#bJoin').disabled=false;
+      $('#onNote').textContent='Jedna osoba tworzy grę i podaje kod, druga go wpisuje (może być w dowolnej grze: kod sam przeniesie do właściwej). Za wygraną online dostajesz od 20 do 220 monet, zależnie od rankingu przeciwnika.';
+    }else{
+      $('#onNote').textContent='Gra online nie jest tu dostępna. Otwórz stronę w Claude (kolega musi mieć do niej dostęp) i spróbuj jeszcze raz. Z komputerem zagrasz zawsze.';
+    }
+  })();
+})();
+</script>
+
+<!-- Chicken AI: przycisk pełnego ekranu -->
+<style>
+#caFull{position:fixed;right:14px;bottom:14px;z-index:9999;border:0;border-radius:999px;padding:10px 16px;
+  font:700 14px Nunito,'Segoe UI',sans-serif;background:#ecc469;color:#2a1f0c;cursor:pointer;
+  box-shadow:0 4px 14px rgba(0,0,0,.35);opacity:.9}
+#caFull:hover{opacity:1}
+</style>
+<button id="caFull" type="button" title="Pełny ekran (F11)">⛶ Powiększ ekran</button>
+<script>
+(function(){
+  var b=document.getElementById('caFull');
+  function upd(){b.textContent=document.fullscreenElement?'🗗 Zmniejsz ekran':'⛶ Powiększ ekran'}
+  b.addEventListener('click',function(){
+    if(document.fullscreenElement){document.exitFullscreen()}
+    else{(document.documentElement.requestFullscreen||function(){}).call(document.documentElement)}
+  });
+  document.addEventListener('fullscreenchange',upd);
+})();
+</script>
+</body></html>

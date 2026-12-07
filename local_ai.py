@@ -18,7 +18,9 @@ import urllib.error
 DEFAULT_STUDIO = r"D:\ChickenAI-Studio"
 PORT = 8188
 BASE = f"http://127.0.0.1:{PORT}"
-CHECKPOINT = "DreamShaper_8_pruned.safetensors"
+CHECKPOINT = "DreamShaper_8_pruned.safetensors"  # SD 1.5 - filmy (AnimateDiff) zawsze na nim
+IMAGE_CKPT = CHECKPOINT  # obrazki: wybór w oknie "Karta i modele"
+IMAGE_XL = False  # SDXL: 1024x1024
 MOTION_MODEL = "mm_sd_v15_v2.ckpt"
 RIFE_MODEL = "rife47.pth"
 FRAMES = 16          # AnimateDiff: 16 klatek = 2 s przy 8 kl./s
@@ -36,26 +38,34 @@ class Cancelled(Exception):
     pass
 
 
-def videos_dir():
-    d = os.path.join(os.path.expanduser("~"), "Videos", "ChickenAI")
+MEDIA_DIR = None  # podręczny folder aplikacji (ustawia okno: <studio>/media); użytkownik pobiera pliki przyciskiem
+
+
+def media_dir(sub):
+    d = os.path.join(MEDIA_DIR or os.path.join(DEFAULT_STUDIO, "media"), sub)
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def videos_dir():
+    return media_dir("filmy")
 
 
 def images_dir():
-    d = os.path.join(os.path.expanduser("~"), "Pictures", "ChickenAI")
-    os.makedirs(d, exist_ok=True)
-    return d
+    return media_dir("obrazki")
 
 
 def stamp():
     return datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+MAX_PARTS = 120  # długi film na noc: max 120 scen (~4 min filmu, ~15 h liczenia)
+
+
 def split_parts(text):
     """'scena 1 | scena 2 | scena 3' (albo ';;' / nowe linie) -> lista opisów."""
     parts = [p.strip() for p in re.split(r"\s*(?:\||\n|;;)\s*", text) if p.strip()]
-    return parts[:6]
+    return parts[:MAX_PARTS]
 
 
 class Studio:
@@ -158,12 +168,18 @@ class Studio:
         except Exception:
             return False
 
-    def step_progress(self):
-        """Ostatni pasek postępu (np. '12/20') z dziennika ComfyUI."""
+    def log_size(self):
+        try:
+            return os.path.getsize(self.log_path)
+        except Exception:
+            return 0
+
+    def step_progress(self, since=0):
+        """Ostatni pasek postępu (np. '12/20') z dziennika ComfyUI, tylko z linii dopisanych po `since`."""
         try:
             with open(self.log_path, "rb") as f:
                 f.seek(0, 2)
-                f.seek(max(0, f.tell() - 4000))
+                f.seek(max(since, f.tell() - 4000))
                 tail = f.read().decode("utf-8", "replace")
             m = re.findall(r"(\d+)/(\d+) \[", tail)
             if m:
@@ -184,6 +200,7 @@ class Studio:
             detail = e.read().decode("utf-8", "replace")[:600]
             raise LocalError(f"ComfyUI odrzuciło zlecenie: {detail}")
         t0 = time.time()
+        since = self.log_size()
         while True:
             if cancel and cancel():
                 self.interrupt()
@@ -206,14 +223,24 @@ class Studio:
                                                   im["filename"]))
                 return files
             if tick:
-                tick(self.step_progress())
+                waiting = False
+                try:
+                    q = self._get("/queue", timeout=10)
+                    waiting = any(item[1] == pid for item in q.get("queue_pending", []))
+                except Exception:
+                    pass
+                if waiting:
+                    since = self.log_size()  # paski postępu cudzego zadania nas nie dotyczą
+                tick("queued" if waiting else self.step_progress(since))
             time.sleep(1)
 
 
 # ---------- przepływy (workflow API ComfyUI) ----------
-def wf_image(prompt, seed, width=512, height=512, steps=25, prefix="chicken_img"):
+def wf_image(prompt, seed, width=None, height=None, steps=25, prefix="chicken_img"):
+    width = width or (1024 if IMAGE_XL else 512)
+    height = height or (1024 if IMAGE_XL else 512)
     return {
-        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CHECKPOINT}},
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": IMAGE_CKPT}},
         "2": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
         "3": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE, "clip": ["1", 1]}},
         "4": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": 1}},
@@ -251,19 +278,185 @@ def wf_clip(prompt, seed, rife, width=512, height=512, steps=20, prefix="chicken
     return wf
 
 
+IMG_STEPS = 25
+CLIP_STEPS = 20
+
+
+def fmt_left(sec):
+    sec = max(0, int(sec))
+    if sec < 60:
+        return f"ok. {max(5, round(sec / 5) * 5)} s"
+    if sec >= 90 * 60:
+        h, m = divmod(round(sec / 300) * 5, 60)
+        return f"ok. {h} h {m} min" if m else f"ok. {h} h"
+    m, s = divmod(round(sec / 10) * 10, 60)
+    return f"ok. {m} min {s} s" if s else f"ok. {m} min"
+
+
+class Job:
+    """Plan pracy kurczaka: etapy z opisami i szacowany czas do końca.
+
+    Czasy startowe pochodzą z pomiarów na GTX 1060; po każdym zadaniu zapisujemy prawdziwe tempo tej karty
+    (timings.json w folderze studia), więc kolejne szacunki są coraz dokładniejsze.
+    """
+    DEFAULTS = {"llm": 15.0, "start": 25.0, "img_step": 1.8, "img_over": 12.0, "clip_step": 19.0,
+                "clip_over": 20.0, "join": 6.0}
+
+    def __init__(self, studio, kind, parts=1, status=None, with_llm=True):
+        self.studio, self.kind, self.parts, self.status = studio, kind, parts, status
+        self.with_llm = with_llm
+        self.path = os.path.join(studio.dir, "timings.json")
+        self.T = dict(self.DEFAULTS)
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                self.T.update({k: float(v) for k, v in json.load(f).items() if k in self.DEFAULTS})
+        except Exception:
+            pass
+        self.need_start = not studio.alive()
+        self.cur, self.cur_t = None, time.time()
+        self.step = None        # (a, b) z paska postępu
+        self.step1_t = None     # kiedy pojawił się krok 1 (od niego liczymy tempo)
+        self.measured = {}
+        self.queued = False
+
+    # ---------- plan ----------
+    def plan(self):
+        ph = []
+        if self.with_llm:
+            ph.append(("llm", self.T["llm"]))
+        if self.need_start:
+            ph.append(("start", self.T["start"]))
+        if self.kind == "image":
+            ph.append(("draw", IMG_STEPS * self.T["img_step"] + self.T["img_over"]))
+        else:
+            for i in range(1, self.parts + 1):
+                ph.append((f"part{i}", CLIP_STEPS * self.T["clip_step"] + self.T["clip_over"]))
+            ph.append(("join", self.T["join"]))
+        return ph
+
+    def left(self):
+        ph = self.plan()
+        names = [n for n, _ in ph]
+        idx = names.index(self.cur) if self.cur in names else -1
+        rest = sum(e for _, e in ph[idx + 1:])
+        if idx < 0:
+            return rest
+        est = ph[idx][1]
+        el = time.time() - self.cur_t
+        cur_left = max(est - el, est * 0.05)
+        if self.step and self.cur in ("draw",) or (self.step and self.cur.startswith("part")):
+            a, b = self.step
+            per = self.T["clip_step" if self.kind == "film" else "img_step"]
+            if self.step1_t and a >= 2:
+                live = (time.time() - self.step1_t) / (a - 1)
+                w = min(1.0, (a - 1) / 6)  # na początku ufamy bardziej zapamiętanemu tempu
+                per = w * live + (1 - w) * per
+            over = self.T["clip_over" if self.kind == "film" else "img_over"] * 0.5
+            cur_left = (b - a) * per + over
+        return rest + cur_left
+
+    # ---------- opisy ----------
+    def headline(self):
+        c = self.cur or ""
+        film = self.kind == "film"
+        if self.queued:
+            return "Kurczak czeka w kolejce (studio kończy inne zadanie)"
+        if c == "llm":
+            return "Kurczak pisze scenariusz" if film else "Kurczak czyta Twój opis"
+        if c == "start":
+            return "Kurczak rozstawia kamerę" if film else "Kurczak rozstawia sztalugę"
+        if c == "join":
+            return "Kurczak skleja taśmę filmową"
+        frac = (self.step[0] / self.step[1]) if self.step and self.step[1] else 0
+        if c == "draw":
+            if not self.step:
+                return "Kurczak szykuje pędzle"
+            if frac >= 1:
+                return "Kurczak oprawia obrazek w ramkę"
+            return ["Kurczak szkicuje kształty", "Kurczak maluje tło", "Kurczak dodaje szczegóły",
+                    "Kurczak robi ostatnie poprawki"][min(3, int(frac * 4))]
+        if c.startswith("part"):
+            i = int(c[4:])
+            pre = f"Scena {i}/{self.parts}: " if self.parts > 1 else ""
+            if not self.step:
+                return pre + "kurczak ustawia scenografię"
+            if frac >= 1:
+                return pre + "kurczak wygładza ruch"
+            return pre + ["kurczak przygotowuje tło", "kurczak kręci ujęcie", "kurczak dopracowuje ruch"][
+                min(2, int(frac * 3))]
+        return "Kurczak pracuje"
+
+    def emit(self):
+        if not self.status:
+            return
+        d = fmt_left(self.left()) + " do końca" + (" (po zwolnieniu studia)" if self.queued else "")
+        if self.step and self.step[0] < self.step[1]:
+            d += f" · krok {self.step[0]}/{self.step[1]}"
+        self.status((self.headline(), d))
+
+    # ---------- zdarzenia ----------
+    def enter(self, phase):
+        now = time.time()
+        if self.cur:
+            self._learn(self.cur, now - self.cur_t)
+        if phase == "start" and not self.need_start:
+            phase = self.cur  # studio już działa - pomijamy etap
+        if phase != self.cur:
+            self.cur, self.cur_t = phase, now
+            self.step, self.step1_t = None, None
+        self.emit()
+
+    def tick(self, prog):
+        if prog == "queued":
+            if not self.queued:
+                self.queued = True
+            self.cur_t = time.time()  # czekanie nie wlicza się do czasu etapu
+            self.emit()
+            return
+        self.queued = False
+        steps = IMG_STEPS if self.kind == "image" else CLIP_STEPS
+        if prog and prog[1] == steps:  # inne paski (np. RIFE) ignorujemy
+            if prog[0] >= 1 and self.step1_t is None:
+                self.step1_t = time.time()
+            if prog[0] >= 3 and self.step1_t:
+                self.measured["clip_step" if self.kind == "film" else "img_step"] = \
+                    (time.time() - self.step1_t) / (prog[0] - 1)
+            self.step = prog
+        self.emit()
+
+    def _learn(self, phase, dur):
+        if phase in ("llm", "start", "join"):
+            self.measured[phase] = dur
+        elif phase == "draw" or phase.startswith("part"):
+            key, n = ("clip", CLIP_STEPS) if phase.startswith("part") else ("img", IMG_STEPS)
+            per = self.measured.get(key + "_step")
+            if per:
+                self.measured[key + "_over"] = max(0.0, dur - n * per)
+
+    def finish(self):
+        if self.cur:
+            self._learn(self.cur, time.time() - self.cur_t)
+            self.cur = None
+        for k, v in self.measured.items():
+            self.T[k] = 0.5 * self.T[k] + 0.5 * v  # średnia z poprzednimi pomiarami
+        try:
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(self.T, f, indent=1)
+        except Exception:
+            pass
+
+
 STYLE = "masterpiece, best quality, highly detailed, cinematic lighting"
 
 
-def make_local_image(studio, prompt, cancel=None, status=None):
-    studio.ensure_running(cancel, status)
-    if status:
-        status("Rysuję lokalnie (Stable Diffusion)...")
+def make_local_image(studio, prompt, cancel=None, status=None, job=None):
+    job = job or Job(studio, "image", status=status, with_llm=False)
+    job.enter("start")
+    studio.ensure_running(cancel)
+    job.enter("draw")
     seed = random.randint(1, 2 ** 31)
-
-    def tick(p):
-        if p and status:
-            status(f"Rysuję lokalnie... krok {p[0]}/{p[1]}")
-    files = studio.run(wf_image(f"{prompt}, {STYLE}", seed), cancel, tick)
+    files = studio.run(wf_image(f"{prompt}, {STYLE}", seed, steps=IMG_STEPS), cancel, job.tick)
+    job.finish()
     if not files:
         raise LocalError("ComfyUI nie zwróciło obrazka.")
     dst = os.path.join(images_dir(), f"chicken_local_{stamp()}.png")
@@ -272,28 +465,140 @@ def make_local_image(studio, prompt, cancel=None, status=None):
     return dst
 
 
-def make_local_film(studio, scenes, cancel=None, status=None):
-    """scenes: lista angielskich opisów. Zwraca (ścieżka_mp4, ścieżka_miniatury)."""
-    studio.ensure_running(cancel, status)
-    rife = studio.has_node("RIFE VFI")
-    seed = random.randint(1, 2 ** 31)  # ten sam seed we wszystkich częściach = spójniejszy wygląd
-    run_id = stamp()
-    all_frames = []
-    n = len(scenes)
-    for i, scene in enumerate(scenes, 1):
-        t0 = time.time()
+def keep_awake(on=True):
+    """Nie pozwala Windows uśpić komputera, dopóki liczy się film (działa dla wątku, który to wywołał)."""
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_AWAYMODE_REQUIRED = 0x80000000, 0x00000001, 0x00000040
+        flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED if on else 0)
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:
+        pass
 
-        def tick(p, i=i, t0=t0):
-            if status:
-                s = f" · krok {p[0]}/{p[1]}" if p else ""
-                status(f"Film: część {i}/{n}{s} · {int(time.time() - t0)} s")
-        tick(None)
-        files = studio.run(wf_clip(f"{scene}, {STYLE}", seed, rife, prefix=f"chicken_film_{run_id}_{i}"), cancel, tick)
-        if not files:
-            raise LocalError(f"Część {i} nie zwróciła klatek.")
-        all_frames += sorted(files)
-    if status:
-        status("Film: sklejam części...")
+
+def unfinished_dir(studio):
+    d = os.path.join(studio.dir, "unfinished")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def unfinished_path(studio, run_id):
+    return os.path.join(unfinished_dir(studio), f"{run_id}.json")
+
+
+def load_unfinished_all(studio):
+    """Wszystkie przerwane filmy (najnowszy pierwszy). Każdy ma 'done' = liczba gotowych scen."""
+    files = glob.glob(os.path.join(unfinished_dir(studio), "*.json"))
+    legacy = os.path.join(studio.dir, "unfinished_film.json")  # zapis ze starszej wersji (jeden plik)
+    if os.path.exists(legacy):
+        files.append(legacy)
+    out, seen = [], set()
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+        except Exception:
+            continue
+        if rec.get("run_id") in seen:
+            continue
+        seen.add(rec.get("run_id"))
+        rec["done"] = sum(1 for i in range(1, len(rec["scenes"]) + 1) if scene_frames(studio, rec, i))
+        out.append(rec)
+    return sorted(out, key=lambda r: r["run_id"], reverse=True)
+
+
+def load_unfinished(studio, skip=()):
+    """Najnowszy przerwany film (pomijając run_id ze skip) albo None."""
+    return next((r for r in load_unfinished_all(studio) if r["run_id"] not in skip), None)
+
+
+def drop_unfinished(studio, run_id):
+    for path in (unfinished_path(studio, run_id), os.path.join(studio.dir, "unfinished_film.json")):
+        try:
+            if path.endswith("unfinished_film.json"):
+                with open(path, encoding="utf-8") as f:
+                    if json.load(f).get("run_id") != run_id:
+                        continue
+            os.remove(path)
+        except (OSError, ValueError):
+            pass
+
+
+def scene_frames(studio, rec, i):
+    """Klatki gotowej sceny i z zapisu (pusta lista, jeśli scena nie jest kompletna)."""
+    files = sorted(glob.glob(os.path.join(studio.comfy, "output", f"chicken_film_{rec['run_id']}_{i}_*.png")))
+    need = (FRAMES - 1) * RIFE_MULT + 1 if rec.get("rife", True) else FRAMES
+    return files if len(files) >= need else []
+
+
+def make_local_film(studio, scenes, cancel=None, status=None, job=None, resume=None, meta=None):
+    """scenes: lista angielskich opisów. Zwraca (ścieżka_mp4, ścieżka_miniatury).
+    Postęp zapisuje w unfinished_film.json - po awarii (uśpienie, reset sterownika) film da się dokończyć (resume=zapis)."""
+    n = len(scenes)
+    job = job or Job(studio, "film", parts=n, status=status, with_llm=False)
+    job.parts = n
+    job.enter("start")
+    studio.ensure_running(cancel)
+    rife = studio.has_node("RIFE VFI")
+    if resume:
+        rec = dict(resume, scenes=scenes, rife=rife)
+    else:  # ten sam seed we wszystkich częściach = spójniejszy wygląd
+        rec = {"run_id": stamp(), "seed": random.randint(1, 2 ** 31), "scenes": scenes, "rife": rife,
+               "meta": meta or {}}
+    rec.pop("done", None)
+    with open(unfinished_path(studio, rec["run_id"]), "w", encoding="utf-8") as f:
+        json.dump(rec, f, ensure_ascii=False, indent=1)
+    run_id, seed = rec["run_id"], rec["seed"]
+    all_frames = []
+    for i, scene in enumerate(scenes, 1):
+        ready = scene_frames(studio, rec, i)
+        if ready:  # scena policzona przed awarią
+            all_frames += ready
+            continue
+        job.enter(f"part{i}")
+        files = None
+        for attempt in (1, 2):  # przy długim filmie jedna nieudana scena nie może zepsuć całej nocy
+            try:
+                files = studio.run(wf_clip(f"{scene}, {STYLE}", seed, rife, steps=CLIP_STEPS,
+                                           prefix=f"chicken_film_{run_id}_{i}"), cancel, job.tick)
+            except Cancelled:
+                raise
+            except Exception:
+                if n == 1 or attempt == 2:
+                    if n == 1:
+                        raise
+                    break
+                studio.ensure_running(cancel)
+                continue
+            if files:
+                break
+        if files:
+            all_frames += sorted(files)
+    if not all_frames:
+        raise LocalError("Żadna scena nie zwróciła klatek.")
+    job.enter("join")
+    out, thumb = join_frames(studio, all_frames, run_id, rife)
+    drop_unfinished(studio, run_id)
+    job.finish()
+    return out, thumb
+
+
+def join_saved(studio, rec):
+    """Skleja same gotowe sceny przerwanego filmu. Zwraca (mp4, miniatura, liczba_scen)."""
+    frames, done = [], 0
+    for i in range(1, len(rec["scenes"]) + 1):
+        f = scene_frames(studio, rec, i)
+        if f:
+            frames += f
+            done += 1
+    if not frames:
+        raise LocalError("Ten film nie ma jeszcze żadnej gotowej sceny.")
+    out, thumb = join_frames(studio, frames, rec["run_id"], rec.get("rife", True))
+    drop_unfinished(studio, rec["run_id"])
+    return out, thumb, done
+
+
+def join_frames(studio, all_frames, run_id, rife):
     fps = BASE_FPS * (RIFE_MULT if rife else 1)
     out = os.path.join(videos_dir(), f"chicken_film_{run_id}.mp4")
     lst = os.path.join(studio.dir, "tmp", f"frames_{run_id}.txt")
@@ -324,18 +629,103 @@ SCENE_PROMPT = (
     "Jeśli jest jeden opis, rozpisz go na dokładnie {n} kolejne sceny krótkiej historii. "
     "Każda scena: jedna linia po angielsku, 15-35 słów, konkretne obiekty, akcja/ruch, otoczenie, światło, styl; "
     "te same postacie opisuj w każdej scenie tymi samymi słowami (spójny wygląd). "
-    "Zwróć WYŁĄCZNIE sceny, każdą w osobnej linii, bez numerów i komentarzy.\n\nOpis: {text}"
+    "ZASADY: zwierzęta opisuj jako zwierzęta, np. kurczak/kura = 'a cute white chicken bird', kogut = 'a rooster bird' (NIGDY słowo 'chick' - SD rysuje wtedy dziewczynę); postać z opisu zawsze na początku promptu; "
+    "KAŻDA linia to osobna, samodzielna scena, która ZAWSZE zaczyna się od głównej postaci (nie pisz linii z samym tłem, światłem ani nastrojem). "
+    "Zwróć WYŁĄCZNIE dokładnie {n} linii, bez numerów i komentarzy.\n\nOpis: {text}"
 )
 IMAGE_PROMPT = (
     "Zamień opis obrazka na prompt do Stable Diffusion 1.5: jedna linia po angielsku, 15-40 słów, słowa kluczowe "
-    "oddzielone przecinkami (obiekt, wygląd, otoczenie, światło, styl). Zwróć tylko prompt.\n\nOpis: {text}"
+    "oddzielone przecinkami (obiekt, wygląd, otoczenie, światło, styl). "
+    "ZASADY: zwierzęta opisuj jako zwierzęta, np. kurczak/kura = 'a cute white chicken bird', kogut = 'a rooster bird' (NIGDY słowo 'chick' - SD rysuje wtedy dziewczynę); postać z opisu zawsze na początku promptu; "
+    "Zwróć tylko prompt.\n\nOpis: {text}"
 )
+
+
+def fix_prompt(line):
+    """'chick' to w SD slang na dziewczynę - zamieniamy na ptaka; 'chicken/hen/rooster' doprecyzowujemy."""
+    line = re.sub(r"\bchicks?\b", "chicken bird", line, flags=re.I)
+    if re.search(r"\b(chicken|hen|rooster)s?\b", line, re.I) and not re.search(r"\bbirds?\b", line, re.I):
+        line = re.sub(r"\b(chicken|hen|rooster)(s?)\b", r"\1 bird\2", line, count=1, flags=re.I)
+    return line
 
 
 def clean_lines(text):
     out = []
     for line in text.splitlines():
         line = re.sub(r"^\s*(?:[-*•]|\d+[.)]|scene \d+:?)\s*", "", line.strip(), flags=re.I).strip(' "')
+        line = fix_prompt(line)
         if len(line) > 3:
             out.append(line)
+    return out
+
+
+# ---------- rozpoznawanie próśb o obrazek / film w zwykłym czacie ----------
+_VERB = (r"(?:narysuj|namaluj|naszkicuj|wygeneruj|generuj|stw[oó]rz|zr[oó]b|zr[oó]bisz|nakr[eę][cć]|poka[zż]|daj|"
+         r"narysowa[cć]|namalowa[cć]|wygenerowa[cć]|stworzy[cć]|zrobi[cć]|nakr[eę]ci[cć])")
+_ASK = r"^(?:prosz[eę]\s+|czy\s+mo[zż]esz\s+|mo[zż]esz\s+|hej[,!]?\s+)*"
+_ME = r"(?:\s+(?:mi|nam|prosz[eę]|szybko|jaki[sś]|jak[aą][sś]|jedn[aą]))*"
+_IMG = r"(?:obraz\w*|obrazek\w*|zdj[eę]ci\w*|fotk\w*|rysun\w*|grafik\w*|ilustracj\w*|tapet\w*|portret\w*|plakat\w*|logo)"
+_VID = r"(?:film\w*|filmik\w*|animacj\w*|wideo|video|klip\w*)"
+_LINK = r"(?:\s+(?:o|na\s+kt[oó]rym|na\s+kt[oó]rej|przedstawiaj[aą]c\w*|kt[oó]ry|kt[oó]ra|gdzie|jak))?"
+
+
+def detect_media(text):
+    """'narysuj kota' -> ('image', 'kota'); 'zrób film o smoku' -> ('video', 'smoku'); inaczej (None, text)."""
+    t = text.strip()
+    low = t.lower()
+    for kind, noun in (("video", _VID), ("image", _IMG)):
+        m = re.match(_ASK + _VERB + _ME + r"\s+" +
+                     r"(?:\w+\s+){0,2}?" + noun + _LINK + r"[\s:,-]*", low)
+        if m and len(t) > m.end():
+            return kind, t[m.end():].strip(" .!?")
+    m = re.match(_ASK + r"(?:narysuj|namaluj|naszkicuj|narysowa[cć]|namalowa[cć])" + _ME + r"\s+", low)
+    if m and len(t) > m.end():
+        return "image", t[m.end():].strip(" .!?")
+    return None, t
+
+
+SCENE_SECONDS = FRAMES / BASE_FPS   # jedna scena = 2 s filmu
+MAX_SCENES = 6
+
+
+def parse_seconds(text):
+    """'film na 8 sekund' -> 8.0, 'pół minuty' -> 30.0; brak długości -> None."""
+    t = text.lower()
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:s|sek\w*|sec\w*|seconds?)\b", t)
+    if m:
+        return float(m.group(1).replace(",", "."))
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*min\w*", t)
+    if m:
+        return float(m.group(1).replace(",", ".")) * 60
+    if re.search(r"p[oó][lł]\s+minut", t):
+        return 30.0
+    return None
+
+
+def scenes_for_seconds(sec):
+    return max(1, min(MAX_SCENES, round(sec / SCENE_SECONDS)))
+
+
+_DUR = re.compile(r"\s*(?:\b(?:na|o\s+d[lł]ugo[sś]ci)\s+)?(?:\d+(?:[.,]\d+)?\s*(?:s|sek\w*|sec\w*|seconds?|min\w*)\b|p[oó][lł]\s+minut\w*)",
+                  re.I)
+
+
+def strip_seconds(text):
+    """Usuwa długość filmu z opisu: '6 sekund o smoku' -> 'o smoku'."""
+    out = _DUR.sub(" ", text)
+    return re.sub(r"\s{2,}", " ", out).strip(" ,.-") or text
+
+
+def fit_scenes(lines, n):
+    """Gemma lubi dopisywać linie z samym tłem/nastrojem ("The coop is filled with...").
+    Zamiast je ucinać albo kręcić puste sceny - dołączamy je do sceny przed nimi, tak żeby wyszło n scen."""
+    lines = [x for x in lines if x.strip()]
+    if len(lines) <= n:
+        return lines
+    size, extra = divmod(len(lines), n)
+    out, i = [], 0
+    for k in range(n):
+        j = i + size + (1 if k < extra else 0)
+        out.append(" ".join(lines[i:j]))
+        i = j
     return out
