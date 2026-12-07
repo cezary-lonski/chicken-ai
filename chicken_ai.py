@@ -399,7 +399,7 @@ GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
 
 
-GITHUB_CLIENT_ID = ""  # wbudowany Client ID aplikacji OAuth na GitHubie (Device Flow) - publiczny, bez sekretu
+GITHUB_CLIENT_ID = "Ov23liYNTZPNmJTTn708"  # wbudowany Client ID aplikacji OAuth na GitHubie (Device Flow) - publiczny, bez sekretu
 
 
 def github_device_login(client_id, on_code, cancel=None, timeout=900):
