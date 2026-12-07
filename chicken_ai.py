@@ -32,7 +32,7 @@ import models
 import ollama_ai
 
 APP_NAME = "Chicken AI"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 CHANNEL = "beta"
 GITHUB_REPO = "cezary-lonski/chicken-ai"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -478,6 +478,12 @@ ASSIST_SUFFIX = (
     "TYLKO do kurczaków i innych ptaków, nigdy do przedmiotów, napisów ani kształtów. Zachowaj wszystkie "
     "zasady powyżej (liczba linii, kolejność scen, spójny wygląd postaci, bez numerów i komentarzy)."
 )
+
+
+def assist_engine(s):
+    """Kto pisze szczegółowe prompty: wybrane AI z kluczem, a bez klucza - Ollama."""
+    p = s.get("provider", "ollama")
+    return p if p == "ollama" or s["keys"].get(p) else "ollama"
 
 
 def gem_settings(s):
@@ -2342,12 +2348,14 @@ class App(ctk.CTk):
             return
         w = ctk.CTkToplevel(self)
         self.models_win = w
-        w.title("Karta i modele - Chicken AI")
-        w.geometry("780x680")
+        w.title("Wybierz model - Chicken AI")
+        w.geometry("800x760")
         w.configure(fg_color=C_MAIN)
         w.after(200, w.focus)
         w.grid_columnconfigure(0, weight=1)
-        w.grid_rowconfigure(1, weight=1)
+        w.grid_rowconfigure(2, weight=1)
+        self.mw_prov = ctk.CTkFrame(w, fg_color=C_BUBBLE, corner_radius=14)
+        self.mw_prov.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 6))
         top = ctk.CTkFrame(w, fg_color=C_BUBBLE, corner_radius=14)
         top.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 6))
         top.grid_columnconfigure(0, weight=1)
@@ -2362,9 +2370,126 @@ class App(ctk.CTk):
         menu.set("Wybierz kartę ręcznie")
         menu.grid(row=0, column=2, rowspan=2, padx=(0, 12))
         self.mw_list = ctk.CTkScrollableFrame(w, fg_color="transparent")
-        self.mw_list.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 10))
+        self.mw_list.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 10))
         self.mw_list.grid_columnconfigure(0, weight=1)
+        self.render_provider()
         self.render_models()
+
+    # ---------- kto rozmawia: chmura (klucz) albo Ollama (najlepszy model pod kartę) ----------
+    PROV_UI = [("gemini", "Gemini", "https://aistudio.google.com/apikey"),
+               ("openai", "ChatGPT", "https://platform.openai.com/api-keys"),
+               ("claude", "Claude", "https://console.anthropic.com/settings/keys"),
+               ("ollama", "Ollama (lokalnie)", None)]
+
+    def render_provider(self, pick=None):
+        f = self.mw_prov
+        for x in f.winfo_children():
+            x.destroy()
+        cur = self.settings["provider"]
+        sel = pick or cur
+        ctk.CTkLabel(f, text="🤖 Dostawca i model", font=ctk.CTkFont("Segoe UI", 15, "bold"), text_color=C_TEXT,
+                     anchor="w").grid(row=0, column=0, columnspan=4, sticky="w", padx=14, pady=(10, 4))
+        for i, (pid, name, _) in enumerate(self.PROV_UI):
+            on = pid == sel
+            ctk.CTkButton(f, text=name + (" ✓" if pid == cur else ""), width=150, height=34, corner_radius=17,
+                          fg_color=C_ACCENT if on else "#3a363b", hover_color=C_ACCENT_HOVER if on else "#4a4548",
+                          text_color="#2a1f0c" if on else C_TEXT, font=ctk.CTkFont("Segoe UI", 13, "bold"),
+                          command=lambda pid=pid: self.render_provider(pid)).grid(row=1, column=i, padx=(14 if i == 0 else 4, 4),
+                                                                                  pady=(0, 8))
+        info = ctk.CTkLabel(f, text="", font=ctk.CTkFont("Segoe UI", 12), text_color=C_MUTED, anchor="w",
+                            justify="left", wraplength=700)
+        if sel == "ollama":
+            best = models.best_for("chat", (self.settings.get("gpu") or {}).get("vram", 0))
+            info.configure(text="Bez klucza, wszystko na Twoim komputerze. Kurczak bierze najlepszy model, który udźwignie "
+                                f"Twoja karta: {best['name'] if best else 'brak'} ({best['plus'] if best else ''}). "
+                                "Inny model wybierzesz niżej w sekcji Czat.")
+            info.grid(row=2, column=0, columnspan=4, sticky="w", padx=14)
+            ctk.CTkButton(f, text="Używaj Ollamy" if cur != "ollama" else "Używasz Ollamy ✓", width=160,
+                          fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER, text_color="#2a1f0c",
+                          command=lambda: self.use_ollama(best)).grid(row=3, column=0, sticky="w", padx=14, pady=(6, 6))
+            self.model_row(f, sel, 4)
+        else:
+            name, url = next((n, u) for p, n, u in self.PROV_UI if p == sel)
+            has = bool(self.settings["keys"].get(sel))
+            info.configure(text=f"{name} działa w chmurze: szybki i mądry, ale potrzebuje klucza API "
+                                f"({'masz już zapisany klucz' if has else 'wklej go poniżej'}). Klucz zostaje tylko na "
+                                "tym komputerze. Obrazki i filmy dalej robi kurczak lokalnie.")
+            info.grid(row=2, column=0, columnspan=4, sticky="w", padx=14)
+            row = ctk.CTkFrame(f, fg_color="transparent")
+            row.grid(row=3, column=0, columnspan=4, sticky="ew", padx=14, pady=(6, 6))
+            self.model_row(f, sel, 4)
+            ent = ctk.CTkEntry(row, width=360, show="•", placeholder_text="Wklej klucz API" if not has
+                               else "Klucz zapisany - wklej nowy, żeby zmienić")
+            ent.pack(side="left")
+            ctk.CTkButton(row, text="Zapisz i używaj", width=130, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                          text_color="#2a1f0c", command=lambda: self.use_cloud(sel, ent.get().strip())
+                          ).pack(side="left", padx=6)
+            ctk.CTkButton(row, text="Skąd wziąć klucz?", width=130, fg_color="#3a363b", hover_color="#4a4548",
+                          text_color=C_TEXT, command=lambda: webbrowser.open(url)).pack(side="left")
+
+    def model_row(self, f, sel, row):
+        """Lista modeli wybranego dostawcy: chmura - jej modele, Ollama - tylko zainstalowane."""
+        if sel == "ollama":
+            vals = sorted(models.installed_chat())
+            if not vals:
+                vals = ["(brak - pobierz model niżej)"]
+        else:
+            vals = list(MODEL_PRESETS[sel])
+        cur = self.settings["models"].get(sel) or DEFAULT_MODELS[sel]
+        if sel != "ollama" and cur not in vals:
+            vals.insert(0, cur)
+        line = ctk.CTkFrame(f, fg_color="transparent")
+        line.grid(row=row, column=0, columnspan=4, sticky="w", padx=14, pady=(0, 12))
+        ctk.CTkLabel(line, text="Model:", text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 13, "bold")).pack(side="left")
+        om = ctk.CTkOptionMenu(line, values=vals, width=260, fg_color="#3a363b", button_color="#4a4548",
+                               command=lambda v: self.pick_model(sel, v))
+        om.set(cur if cur in vals else vals[0])
+        om.pack(side="left", padx=8)
+
+    def pick_model(self, sel, v):
+        if v.startswith("("):
+            return
+        self.settings["models"][sel] = v
+        save_json(SETTINGS_FILE, self.settings)
+        self.after_provider_change()
+        self.mw_status.configure(text=f"Model dla {dict((p, n) for p, n, _ in self.PROV_UI)[sel]}: {v}"
+                                 + ("" if sel == self.settings["provider"] else " (kliknij „Używaj”, żeby rozmawiać tym AI)"))
+        if sel == "ollama":
+            self.render_models()
+
+    def use_cloud(self, pid, key):
+        if key:
+            self.settings["keys"][pid] = key
+        if not self.settings["keys"].get(pid):
+            self.mw_status.configure(text="Najpierw wklej klucz API.")
+            return
+        self.settings["provider"] = pid
+        save_json(SETTINGS_FILE, self.settings)
+        self.after_provider_change()
+        self.mw_status.configure(text=f"Rozmawiasz teraz przez {dict((p, n) for p, n, _ in self.PROV_UI)[pid]}.")
+        self.render_provider()
+
+    def use_ollama(self, best):
+        self.settings["provider"] = "ollama"
+        have = models.installed_chat()
+        cur = self.settings["models"].get("ollama")
+        if best and (best["id"] in have or cur not in have):
+            self.settings["models"]["ollama"] = best["id"]
+        save_json(SETTINGS_FILE, self.settings)
+        self.after_provider_change()
+        self.render_provider()
+        if best and best["id"] not in have:
+            self.download_model(best)  # pobierze i ustawi
+        else:
+            self.mw_status.configure(text=f"Rozmawiasz lokalnie: {self.settings['models']['ollama']}.")
+            self.render_models()
+
+    def after_provider_change(self):
+        try:
+            self.refresh_model_menu()
+            self.set_status(self.ready_text())
+        except Exception:
+            pass
 
     def scan_gpu(self):
         g = models.detect_gpu()
@@ -2481,7 +2606,7 @@ class App(ctk.CTk):
     def toggle_assist(self):
         self.settings["assist_prompts"] = not self.settings.get("assist_prompts")
         save_json(SETTINGS_FILE, self.settings)
-        self.set_status("Wspomaganie promptów przez Gemini: " + ("włączone ✨" if self.settings["assist_prompts"]
+        self.set_status("Wspomaganie promptów: " + ("włączone ✨" if self.settings["assist_prompts"]
                                                                  else "wyłączone"))
         self.refresh_kurnik()
 
@@ -2500,20 +2625,19 @@ class App(ctk.CTk):
                      ).grid(row=r, column=0, columnspan=2, sticky="w", pady=(14, 2))
         r += 1
         on = bool(self.settings.get("assist_prompts"))
-        has_gem = bool(self.settings["keys"].get("gemini"))
-        desc = ("Zanim kurczak zacznie rysować albo kręcić film, Gemini pisze dla niego szczegółowy prompt: postać, "
-                "akcję, kadr, ruch kamery, światło i styl. Lepsze obrazki i filmy, ale zużywa limit Gemini.")
-        if not has_gem:
-            desc += " Wymaga klucza Gemini (Ustawienia)."
-        self.kcard(self.kurnik, "✨ Wspomagaj prompty (Gemini)", desc,
-                   ("Wyłącz" if on else "Włącz") if has_gem else "Dodaj klucz Gemini", True,
-                   self.toggle_assist if has_gem else (lambda: self.show_page("settings")), active=on
+        eng = assist_engine(self.settings)
+        ename = {"gemini": "Gemini", "openai": "ChatGPT", "claude": "Claude", "ollama": "Ollamę"}[eng]
+        desc = (f"Zanim kurczak zacznie rysować albo kręcić film, {ename} pisze dla niego szczegółowy prompt: postać, "
+                "akcję, kadr, ruch kamery, światło i styl. Idzie przez to AI, które wybrałeś w „Wybierz model”"
+                + (" - lokalnie, bez klucza." if eng == "ollama" else " (zużywa limit klucza)."))
+        self.kcard(self.kurnik, f"✨ Wspomagaj prompty ({ename.replace('Ollamę', 'Ollama')})", desc,
+                   "Wyłącz" if on else "Włącz", True, self.toggle_assist, active=on
                    ).grid(row=r, column=0, sticky="nsew", padx=6, pady=6)
         gpu = self.settings.get("gpu") or {}
-        self.kcard(self.kurnik, "🖥 Karta i modele",
+        self.kcard(self.kurnik, "🖥 Wybierz model",
                    f"Karta: {gpu.get('name', 'nie sprawdzona')} ({gpu.get('vram', '?')} GB). Kurczak dobiera modele do "
-                   "czatu, obrazków i filmów pod Twoją kartę - z plusami i minusami. Możesz je zmieniać.",
-                   "Wybierz modele", True, self.open_models
+                   "czatu, obrazków i filmów pod Twoją kartę. Wybierz też, kto rozmawia: Gemini, ChatGPT, Claude (klucz) albo Ollama.",
+                   "Dostawca i model", True, self.open_models
                    ).grid(row=r, column=1, sticky="nsew", padx=6, pady=6)
         r += 1
         ctk.CTkLabel(self.kurnik, text="Osobowości kurczaków", font=head, text_color=C_TEXT, anchor="w"
@@ -2905,24 +3029,31 @@ class App(ctk.CTk):
     def to_sd_prompts(self, settings, template, text, n, status=None):
         """Opis po polsku -> angielskie prompty SD. Najpierw Ollama (lokalnie), potem klucz API, na końcu bez zmian."""
         prompt = template.format(text=text, n=n)
-        if settings.get("assist_prompts") and settings["keys"].get("gemini"):
-            # Kurnik: "Wspomagaj prompty" - szczegółowy prompt pisze Gemini, Ollama zostaje jako zapas
+        if settings.get("assist_prompts"):
+            # Kurnik: "Wspomagaj prompty" - szczegółowy prompt pisze wybrane AI (chmura albo Ollama)
+            eng = assist_engine(settings)
+            name = {"gemini": "Gemini", "openai": "ChatGPT", "claude": "Claude", "ollama": "Ollama"}[eng]
             try:
                 if status:
-                    status(("✨ Gemini pisze szczegółowy prompt", ""))
-                st = dict(settings, provider="gemini", temperature=0.8, max_tokens=4096)
+                    status((f"✨ {name} pisze szczegółowy prompt", ""))
+                st = dict(settings, provider=eng, temperature=0.8, max_tokens=4096)
                 ask = prompt + ASSIST_SUFFIX
-                for attempt in (1, 2):  # Gemini czasem skleja sceny w jedną linię - wtedy jeszcze raz, dobitniej
-                    lines = local_ai.clean_lines("".join(stream_text(st, [{"role": "user", "content": ask}], "")))
+                for attempt in (1, 2):  # model czasem skleja sceny w jedną linię - wtedy jeszcze raz, dobitniej
+                    if eng == "ollama":
+                        raw = ollama_ai.ask(settings["models"].get("ollama") or ollama_ai.DEFAULT_MODEL, ask,
+                                            temperature=0.8, status=status)
+                    else:
+                        raw = "".join(stream_text(st, [{"role": "user", "content": ask}], ""))
+                    lines = local_ai.clean_lines(raw)
                     if lines and n == 1:  # jeden prompt, który Gemini zawinął w kilka linii
                         return [local_ai.fix_prompt(" ".join(lines))]
                     if lines and len(lines) >= n:
                         return [local_ai.fix_prompt(x) for x in lines]
                     ask = (prompt + ASSIST_SUFFIX + f"\n\nWAŻNE: zwróć DOKŁADNIE {n} linii - każda scena w osobnej "
                            f"linii (oddzielone znakiem nowej linii), nic więcej.")
-                dbg(f"local: Gemini dał {len(lines)} linii zamiast {n}")
+                dbg(f"local: {name} dał {len(lines)} linii zamiast {n}")
             except Exception as e:
-                dbg(f"local: Gemini nie napisał promptu, biorę Ollamę: {e}")
+                dbg(f"local: {name} nie napisał promptu, biorę zwykły tryb: {e}")
         if ollama_ai.available():
             try:
                 model = settings["models"].get("ollama") or ollama_ai.DEFAULT_MODEL
@@ -3024,7 +3155,7 @@ class App(ctk.CTk):
             parts = local_ai.split_parts(desc)
             job = local_ai.Job(self.studio, "film", parts=n, status=status)
             job.enter("llm")
-            if len(parts) > 8 and settings.get("assist_prompts") and settings["keys"].get("gemini"):
+            if len(parts) > 8 and settings.get("assist_prompts"):
                 scenes = []  # Gemini dopracowuje długą listę paczkami po 8 scen
                 for i in range(0, len(parts), 8):
                     ch = parts[i:i + 8]
