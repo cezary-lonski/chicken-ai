@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageTk
 import local_ai
 import media_edit
 import audio_ai
+import busy_fx
 
 C_BG = "#191619"
 C_PANEL = "#2a282b"
@@ -32,7 +33,7 @@ FILM_LENGTHS = {"10 s": 10, "20 s": 20, "30 s": 30, "50 s": 50, "1 min": 60, "2 
 
 def wf_inpaint(frame_name, mask_name, prompt, seed, steps=25):
     """SD 1.5: przerabia tylko zamalowane miejsce (VAEEncodeForInpaint)."""
-    return {
+    return local_ai.add_hen_ref({
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": local_ai.CHECKPOINT}},
         "2": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
         "3": {"class_type": "CLIPTextEncode", "inputs": {"text": local_ai.NEGATIVE, "clip": ["1", 1]}},
@@ -46,7 +47,7 @@ def wf_inpaint(frame_name, mask_name, prompt, seed, steps=25):
             "denoise": 1.0}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["1", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "chicken_studio_inpaint"}},
-    }
+    }, prompt)
 
 
 def sd_size(w, h, longest=768):
@@ -57,12 +58,13 @@ def sd_size(w, h, longest=768):
 def wf_live(prompt, seed, tag, stages=5, steps=25):
     """Obraz liczony etapami: po każdym etapie zapis podglądu - widać, jak z szumu wyłania się obrazek."""
     wf = local_ai.wf_image(prompt, seed, steps=steps, prefix="chicken_live")
+    model = wf["5"]["inputs"]["model"]  # ["1",0] albo ["ipa",0], gdy kurczak dostaje zdjęcie wzorcowe
     for k in ("5", "6", "7"):
         del wf[k]
     per = steps // stages
     for k in range(stages):
         wf[f"5{k}"] = {"class_type": "KSamplerAdvanced", "inputs": {
-            "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0],
+            "model": model, "positive": ["2", 0], "negative": ["3", 0],
             "latent_image": ["4", 0] if k == 0 else [f"5{k - 1}", 0],
             "add_noise": "enable" if k == 0 else "disable", "noise_seed": seed, "steps": steps, "cfg": 7.0,
             "sampler_name": "dpmpp_2m", "scheduler": "karras", "start_at_step": k * per,
@@ -565,6 +567,7 @@ class FrameEditor(ctk.CTkFrame):
                 seed = random.randint(1, 2 ** 31)
                 for n, i in enumerate(targets, 1):
                     prog["t"] = f"AI maluje klatkę {i + 1} ({n} z {len(targets)})..."
+                    prog["frac"] = (n - 1) / len(targets)
                     frame = Image.open(self.frames[i]).convert("RGB")
                     w, h = sd_size(*frame.size)
                     frame.resize((w, h), Image.LANCZOS).save(os.path.join(inp, "chicken_studio_frame.png"))
@@ -602,6 +605,7 @@ class FrameEditor(ctk.CTkFrame):
             self.draw_strip()
         threading.Thread(target=work, daemon=True).start()
         tick()
+        self.busy_anim(prog)
 
     # ------------------------------------------------------------------ zapis
     def export(self):
@@ -736,6 +740,56 @@ class FrameEditor(ctk.CTkFrame):
             return
         self.draw_live(text)
 
+    BUSY_PHASES = (("Uruchamiam", "Kurczak rozgrzewa studio", "silnik graficzny się budzi"),
+                   ("Tłumaczę", "Gemini pisze prompt", "zamieniam Twój opis na język obrazów"),
+                   ("✍", "Gemini pisze prompt", "zamieniam Twój opis na język obrazów"))
+
+    def busy_anim(self, prog):
+        """Animacja na płótnie podczas uruchamiania studia i pisania promptu: skaczący kurczak, iskry, pasek."""
+        import math
+        t0 = time.time()
+        funs = {}
+
+        def frame():
+            self.canvas.delete("busy")
+            if prog.get("done") is not None:
+                return
+            fr = prog.get("frac")
+            if fr is not None:  # prawdziwy pasek postępu u dołu płótna
+                w, h = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
+                self.canvas.create_rectangle(0, h - 26, w, h, fill="#141214", outline="", tags="busy")
+                self.canvas.create_rectangle(0, h - 26, int(w * min(1.0, fr)), h, fill=C_ACCENT, outline="", tags="busy")
+                self.canvas.create_text(w // 2, h - 13, text=f"{int(min(1.0, fr) * 100)}%", fill="#2a1f0c" if fr > 0.5 else C_TEXT,
+                                        font=("Segoe UI", 11, "bold"), tags="busy")
+            kind = busy_fx.kind_for(prog.get("t", "")) or "generic"
+            fun = funs.setdefault(kind, busy_fx.Fun(kind))
+            phase = (None, fun.text(), prog.get("t", "")[:60])
+            if not prog.get("prev"):
+                t = time.time() - t0
+                w, h = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
+                cx, cy = w // 2, h // 2
+                self.canvas.create_rectangle(cx - 190, cy - 120, cx + 190, cy + 120, fill=C_PANEL, outline=C_SEL,
+                                             width=2, tags="busy")
+                bounce = abs(math.sin(t * 5)) * 38
+                sq = 1 - 0.12 * (1 - abs(math.sin(t * 5)))  # kurczak się "przykłada" przy lądowaniu
+                self.canvas.create_oval(cx - 30 * sq, cy + 8 - 4, cx + 30 * sq, cy + 20, fill="#1b191c", outline="",
+                                        tags="busy")
+                self.canvas.create_text(cx, cy - 20 - bounce, text="🐔", font=("Segoe UI Emoji", 46), tags="busy")
+                for i in range(6):  # iskry krążące wokół
+                    a = t * 2.2 + i * math.pi / 3
+                    self.canvas.create_text(cx + math.cos(a) * 95, cy - 25 + math.sin(a) * 38, text="✦" if i % 2 else "✧",
+                                            fill=C_ACCENT, font=("Segoe UI", 14), tags="busy")
+                self.canvas.create_text(cx, cy + 48, text=phase[1], fill=C_TEXT, font=("Segoe UI", 15, "bold"),
+                                        tags="busy")
+                self.canvas.create_text(cx, cy + 74, text=phase[2], fill=C_MUTED, font=("Segoe UI", 11), tags="busy")
+                x0, x1 = cx - 130, cx + 130  # pasek z przesuwającym się blaskiem
+                self.canvas.create_rectangle(x0, cy + 96, x1, cy + 102, fill=C_SEL, outline="", tags="busy")
+                p = (t * 0.7) % 1.4 - 0.2
+                self.canvas.create_rectangle(x0 + max(0, p) * 260, cy + 96, x0 + min(1, p + 0.2) * 260, cy + 102,
+                                             fill=C_ACCENT, outline="", tags="busy") if p + 0.2 > 0 else None
+            self.after(40, frame)
+        frame()
+
     def draw_live(self, text):
         """Nowy obraz z podglądem na żywo: 5 etapów od szumu do gotowego obrazka."""
         if self.app.film:
@@ -762,6 +816,7 @@ class FrameEditor(ctk.CTkFrame):
 
                 def on_step(v, mx):
                     prog["t"] = f"🎨 AI rysuje: krok {v} z {mx} - z szumu wyłania się obrazek"
+                    prog["frac"] = v / max(1, mx)
                 live = local_ai.LivePreview(on_img, on_step)
                 live.start()
                 try:
@@ -821,6 +876,7 @@ class FrameEditor(ctk.CTkFrame):
                 self.status("Nie udało się narysować: " + prog["done"][:200])
         threading.Thread(target=work, daemon=True).start()
         tick()
+        self.busy_anim(prog)
 
 
 class AudioPanel(ctk.CTkFrame):
@@ -881,11 +937,13 @@ class AudioPanel(ctk.CTkFrame):
         row.grid(row=3, column=1, columnspan=2, sticky="w", pady=(8, 14))
         self.go_b = self._b(row, "🎵 Skomponuj" if music else "🗣 Nagraj", self.create, True)
         self.go_b.pack(side="left", padx=(0, 6))
+        self._hyper_box(row, "music" if music else "voice").pack(side="left", padx=(6, 6))
         self._b(row, "📂 Otwórz plik do edycji", self.open_file).pack(side="left", padx=6)
         self.info = ctk.CTkLabel(card, text=("MusicGen liczy na karcie: ok. 2 min na 10 s muzyki (na GTX 1060)."
                                              if music else "Piper mówi po polsku i liczy na procesorze - kilka sekund."),
                                  text_color=C_MUTED, font=F(12), anchor="w", wraplength=700, justify="left")
         self.info.grid(row=4, column=0, columnspan=3, sticky="w", padx=16, pady=(0, 12))
+        self._info_default = self.info.cget("text")
 
         res = self.res = ctk.CTkFrame(self, fg_color=C_PANEL, corner_radius=14)
         self.res_l = ctk.CTkLabel(res, text="", text_color=C_TEXT, font=F(14, "bold"), anchor="w")
@@ -911,6 +969,29 @@ class AudioPanel(ctk.CTkFrame):
     def status(self, t):
         self.info.configure(text=t)
 
+    def _hyper_box(self, parent, kind):
+        """Pole 'Hyper quality': najlepszy model, jaki udźwignie komputer; liczy się bardzo długo."""
+        self._hyper_kind = kind
+        self.hyper = ctk.CTkCheckBox(parent, text="💎 Hyper quality", command=self.hyper_toggled, text_color=C_TEXT,
+                                     fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER, checkmark_color="#2a1f0c",
+                                     font=ctk.CTkFont("Segoe UI", 13))
+        return self.hyper
+
+    def hyper_toggled(self):
+        if self.hyper.get():
+            self.status(audio_ai.hyper_hint(self._hyper_kind))
+        if self.kind == "song":
+            self.go_b.configure(state="normal" if self.hyper.get() or audio_ai.song_ready(self.app.studio)
+                                else "disabled")
+        if not self.hyper.get():
+            if self.kind == "song":
+                self.refresh_model()
+            else:
+                self.status(self._info_default)
+
+    def hyper_on(self):
+        return bool(self.hyper.get())
+
     def show_result(self, wav, label):
         self.wav = wav
         self.res_l.configure(text=label)
@@ -922,6 +1003,12 @@ class AudioPanel(ctk.CTkFrame):
         self.busy = True
         self.go_b.configure(state="disabled")
         box = {"t": "Pracuję..."}
+        funs = {}
+        if getattr(self, "_bar", None) is None:
+            self._bar = ctk.CTkProgressBar(self, height=8, progress_color=C_ACCENT, fg_color=C_SEL,
+                                           mode="indeterminate")
+        self._bar.grid(row=5, column=0, columnspan=3, sticky="ew", padx=16, pady=(0, 10))
+        self._bar.start()
 
         def work():
             try:
@@ -931,8 +1018,12 @@ class AudioPanel(ctk.CTkFrame):
 
         def tick():
             if "wav" not in box and "err" not in box:
-                self.status(box["t"])
-                return self.after(300, tick)
+                kind = busy_fx.kind_for(box["t"]) or self.kind
+                fun = funs.setdefault(kind, busy_fx.Fun(kind))
+                self.status(fun.text() + "   ·   " + box["t"])
+                return self.after(250, tick)
+            self._bar.stop()
+            self._bar.grid_remove()
             self.busy = False
             self.go_b.configure(state="normal")
             if "err" in box:
@@ -949,22 +1040,33 @@ class AudioPanel(ctk.CTkFrame):
             return
         out = os.path.join(self.work, f"{self.kind}_{time.strftime('%Y%m%d_%H%M%S')}.wav")
         studio = self.app.studio
+        hyper = self.hyper_on()
         if self.kind == "music":
             secs = int(self.len_s.get())
-            size = "medium" if self.model_m.get().startswith("medium") else "small"
+            size = audio_ai.best_music_size() if hyper else (
+                "medium" if self.model_m.get().startswith("medium") else "small")
 
             def job(st):
                 st("✍ AI zamienia opis na prompt muzyki...")
                 desc = self.app.llm_text(dict(self.app.settings), (
                     f"Describe in ONE English line the music: {text}. Include genre, mood, instruments and tempo. "
                     f"Reply with the description only.")) or text
-                return audio_ai.music(studio, desc.splitlines()[0], secs, out, size=size, status=lambda t: st("🎵 " + t))
-            self.run(job, f"🎵 Muzyka ({secs} s, MusicGen {size})")
+                return audio_ai.music(studio, desc.splitlines()[0], secs, out, size=size, status=lambda t: st("🎵 " + t),
+                                      hyper=hyper)
+            self.run(job, f"🎵 Muzyka ({secs} s, MusicGen {size}{', 💎 hyper' if hyper else ''})")
         else:
             voice = next(k for k, v in audio_ai.VOICES.items() if v[0] == self.voice_m.get())
             speed = round(self.speed_s.get(), 1)
-            self.run(lambda st: audio_ai.tts(studio, text, out, voice=voice, status=st, speed=speed),
-                     f"🗣 {self.voice_m.get()} · tempo {speed}×")
+            if hyper and not audio_ai.xtts_consent(studio):
+                if not messagebox.askyesno(
+                        "Licencja XTTS v2",
+                        "Tryb Hyper dla głosu używa modelu XTTS v2 (Coqui). Jego licencja (Coqui Public Model License) "
+                        "pozwala tylko na użytek niekomercyjny.\n\nCzy akceptujesz tę licencję?\n\n"
+                        "Nie = odznacz Hyper quality, a głos nagra Piper (bez takiego ograniczenia).", parent=self):
+                    return self.status("Bez zgody na licencję użyję zwykłego głosu - odznacz 💎 Hyper quality.")
+                audio_ai.xtts_set_consent(studio)
+            self.run(lambda st: audio_ai.tts(studio, text, out, voice=voice, status=st, speed=speed, hyper=hyper),
+                     f"🗣 {self.voice_m.get()} · tempo {speed}×{' · 💎 XTTS v2' if hyper else ''}")
 
     def open_file(self):
         p = filedialog.askopenfilename(title="Otwórz dźwięk", filetypes=[("Dźwięk", "*.wav *.mp3 *.ogg *.flac *.m4a"),
@@ -1067,6 +1169,7 @@ class SongPanel(AudioPanel):
         row.grid(row=4, column=1, columnspan=2, sticky="w", pady=(6, 10))
         self.go_b = self._b(row, "🎤 Zaśpiewaj", self.create, True)
         self.go_b.pack(side="left", padx=(0, 6))
+        self._hyper_box(row, "song").pack(side="left", padx=(6, 6))
         self.dl_b = self._b(row, "⬇ Pobierz model ACE-Step (7,7 GB)", self.download)
         self._b(row, "📂 Otwórz plik do edycji", self.open_file).pack(side="left", padx=6)
         self.info = ctk.CTkLabel(card, text="", text_color=C_MUTED, font=F(12), anchor="w", wraplength=760,
@@ -1074,7 +1177,6 @@ class SongPanel(AudioPanel):
         self.info.grid(row=5, column=0, columnspan=3, sticky="w", padx=16, pady=(0, 12))
         self.refresh_model()
         self.build_result()
-        self.bind("<Map>", lambda e: self.refresh_model(), add="+")  # model pobrany w tle - odblokuj bez restartu
 
     def build_result(self):
         F = lambda n=13, b="normal": ctk.CTkFont("Segoe UI", n, b)
@@ -1104,8 +1206,8 @@ class SongPanel(AudioPanel):
             self.status("Do śpiewu potrzebny jest model ACE-Step (7,7 GB, pobiera się raz do studia).")
 
     def download(self):
-        if self.busy or audio_ai.song_ready(self.app.studio):
-            return self.refresh_model()
+        if self.busy:
+            return
         dst = os.path.join(self.app.studio.comfy, "models", "checkpoints", audio_ai.SONG_CKPT)
         self.busy = True
         self.dl_b.configure(state="disabled")
@@ -1175,14 +1277,23 @@ class SongPanel(AudioPanel):
         mp3 = os.path.join(self.work, f"song_{tag}.mp3")
         wav = mp3[:-4] + ".wav"
         studio = self.app.studio
+        hyper = self.hyper_on()
+        if hyper:
+            import ace15
+            if not ace15.installed(studio) and not messagebox.askyesno(
+                    "ACE-Step 1.5", "Tryb Hyper użyje ACE-Step 1.5 - najlepszego otwartego modelu piosenek.\n\n"
+                    "Zainstaluję go teraz do studia (ok. 15 GB, kilkanaście minut, raz). Kontynuować?"):
+                return
+        lang = "pl" if self.lang_m.get() == "po polsku" else "en"
 
         def job(st):
             audio_ai.free_gpu()
-            audio_ai.song(studio, tags, lyr, secs, mp3, status=st,
-                          tick=lambda *a: st("🎤 ACE-Step śpiewa... (to trwa kilka-kilkanaście minut)"))
+            audio_ai.song(studio, tags, lyr, secs, mp3, status=st, hyper=hyper, lang=lang,
+                          tick=lambda *a: st("🎤 ACE-Step śpiewa" + (" 💎 hyper" if hyper else "") +
+                                             "... (to trwa kilka-kilkadziesiąt minut)"))
             media_edit.run_ff(studio, ["-i", mp3, wav], "Przygotowanie odsłuchu")
             return wav
-        self.run(job, f"🎤 Piosenka ({self.len_m.get()}) · {tags[:60]}")
+        self.run(job, f"🎤 Piosenka{' 💎 hyper' if hyper else ''} ({self.len_m.get()}) · {tags[:60]}")
 
 
 class StudioPage(ctk.CTkFrame):
@@ -1207,13 +1318,75 @@ class StudioPage(ctk.CTkFrame):
                       "🗣 Głos": ("voice", lambda: AudioPanel(self, app, "voice"))}
         self.tabs.set("🎬 Film")
         self.current = "🎬 Film"
+        self._install_proc = None
+        # baner: studio graficzne (ComfyUI + modele) nie jest jeszcze zainstalowane
+        self.banner = ctk.CTkFrame(self, fg_color="#4a3b1f", corner_radius=12)
+        self.banner_l = ctk.CTkLabel(self.banner, text="", text_color=C_TEXT, anchor="w", justify="left",
+                                     wraplength=620, font=ctk.CTkFont("Segoe UI", 13))
+        self.banner_l.pack(side="left", padx=14, pady=10, fill="x", expand=True)
+        self.banner_b = ctk.CTkButton(self.banner, text="⬇ Zainstaluj studio", command=self.install_studio, height=34,
+                                      corner_radius=17, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                                      text_color="#2a1f0c", font=ctk.CTkFont("Segoe UI", 13))
+        self.banner_b.pack(side="right", padx=12, pady=8)
         self.bind("<Map>", lambda e: self.show(self.current), add="+")  # zakładki budują się przy pierwszym otwarciu
 
     def tab(self, name):
         if name not in self._made:
-            w = self._made[name] = self.kinds[name][1]()
+            try:
+                w = self.kinds[name][1]()
+            except Exception:  # zakładka nie może znikać po cichu - pokazujemy, co się zepsuło
+                import traceback
+                w = ctk.CTkFrame(self, fg_color=C_PANEL, corner_radius=14)
+                ctk.CTkLabel(w, text="Ta zakładka nie mogła się otworzyć. Szczegóły (przepisz je do zgłoszenia):\n\n" +
+                             traceback.format_exc()[-900:], justify="left", anchor="w", wraplength=700,
+                             text_color=C_TEXT, font=ctk.CTkFont("Consolas", 12)).pack(padx=16, pady=16, anchor="w")
+            self._made[name] = w
             w.grid(row=1, column=0, sticky="nsew")
         return self._made[name]
+
+    def refresh_banner(self):
+        studio = self.app.studio
+        miss = studio.missing()
+        if not miss:
+            self.banner.grid_remove()
+            return False
+        running = self._install_proc is not None and self._install_proc.poll() is None
+        if running:
+            self.banner_l.configure(text="Trwa instalacja studia w oknie konsoli (ComfyUI i modele, 20-60 min). "
+                                         "Po zakończeniu to okno samo się odświeży.")
+            self.banner_b.configure(state="disabled", text="Instaluję...")
+        else:
+            self.banner_l.configure(text="Studio graficzne nie jest zainstalowane w " + studio.dir + ". Bez niego nie "
+                                         "powstaną filmy ani obrazki lokalnie. Brakuje: " + ", ".join(miss) + ".")
+            self.banner_b.configure(state="normal", text="⬇ Zainstaluj studio")
+        self.banner.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        return True
+
+    def install_studio(self):
+        studio = self.app.studio
+        try:
+            proc = studio.start_install()
+        except OSError as e:
+            return self.banner_l.configure(text="Nie udało się uruchomić instalatora: " + str(e)[:200])
+        if proc is None:
+            return self.banner_l.configure(text="Brak pliku install-studio.ps1 obok aplikacji. Zainstaluj Chicken AI "
+                                                "ponownie nowym instalatorem (zaznacz „Zainstaluj studio graficzne”).")
+        self._install_proc = proc
+        self.refresh_banner()
+        self._watch_install()
+
+    def _watch_install(self):
+        if self._install_proc is None:
+            return
+        if self._install_proc.poll() is None:
+            return self.after(3000, self._watch_install)
+        self._install_proc = None
+        if not self.refresh_banner():  # gotowe
+            try:
+                self.app.apply_models()  # wykrywa też świeżo pobrane modele filmowe (LTX, Wan)
+                self.app.set_status("Studio graficzne zainstalowane - można robić filmy i obrazki")
+            except Exception:
+                pass
 
     @property
     def film(self):
@@ -1237,9 +1410,16 @@ class StudioPage(ctk.CTkFrame):
 
     def show(self, name):
         self.current = name
-        if "🎬 Film" in self._made:
-            self._made["🎬 Film"].stop_play()
+        film = self._made.get("🎬 Film")
+        if film is not None and hasattr(film, "stop_play"):
+            film.stop_play()
         self.tab(name).tkraise()
+        try:  # napis na zaznaczonej zakładce ciemny (na złotym tle), na pozostałych jasny
+            for v, b in self.tabs._buttons_dict.items():
+                b.configure(text_color="#2a1f0c" if v == name else C_TEXT)
+        except Exception:
+            pass
+        self.refresh_banner()
 
     def stop_play(self):
         if "🎬 Film" in self._made:

@@ -17,7 +17,49 @@ VOICES = {  # polskie głosy Piper (rhasspy/piper-voices na Hugging Face)
     "darkman": ("Darkman (męski)", "pl/pl_PL/darkman/medium/pl_PL-darkman-medium"),
 }
 VOICE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/{}"
-MUSIC_MODELS = {"small": "facebook/musicgen-small", "medium": "facebook/musicgen-medium"}
+MUSIC_MODELS = {"small": "facebook/musicgen-small", "medium": "facebook/musicgen-medium",
+                "large": "facebook/musicgen-large"}
+MUSIC_ORDER = ("small", "medium", "large")  # od najsłabszego do najlepszego
+
+
+# ---------------------------------------------------------------- Hyper quality: najlepszy model na tę kartę
+_gpu_cache = {}
+
+
+def gpu_vram():
+    """VRAM karty NVIDIA w GB (0 = brak karty); sprawdzane raz."""
+    if "v" not in _gpu_cache:
+        try:
+            import models
+            g = models.detect_gpu()
+            _gpu_cache["v"] = g[1] if g else 0
+        except Exception:
+            _gpu_cache["v"] = 0
+    return _gpu_cache["v"]
+
+
+def best_music_size(vram=None):
+    """Największy MusicGen, który zmieści się w karcie (fp16): large od 12 GB, medium od 6 GB, inaczej small."""
+    v = gpu_vram() if vram is None else vram
+    return "large" if v >= 12 else "medium" if v >= 6 else "small"
+
+
+def hyper_hint(kind):
+    """Opis, co zrobi tryb Hyper quality na tym komputerze."""
+    v = gpu_vram()
+    card = f"karta {v} GB" if v else "bez karty NVIDIA, tylko procesor"
+    if kind == "music":
+        return (f"💎 Hyper: MusicGen {best_music_size()} w fp16 i mocniejsze prowadzenie opisem ({card}). "
+                f"Najlepsza muzyka, jaką ten komputer udźwignie - liczy się bardzo długo.")
+    if kind == "song":
+        return ("💎 Hyper: ACE-Step 1.5 (najlepszy otwarty model piosenek, blisko Suno v4.5) z planistą LM. "
+                "Pierwszy raz instaluje się ok. 15 GB. Gdy zawiedzie, użyję ACE-Step v1 (100 kroków).")
+    return ("💎 Hyper: XTTS v2 - naturalny głos z emocjami, mówi po polsku (pierwszy raz pobiera ok. 1,8 GB i pakiet "
+            f"XTTS; {card}). Gdy się nie uda, użyję zwykłego głosu Piper.")
+
+
+class ConsentError(Exception):
+    pass
 MUSIC_SIZE = "small"  # ustawiane z okna "Wybierz model"
 MAX_MUSIC = 30  # MusicGen robi do 30 s naraz - dłuższe filmy dostają zapętlenie z wyciszeniem na końcu
 
@@ -43,15 +85,18 @@ MUSIC_SCRIPT = r'''
 import sys, os, torch, numpy as np, scipy.io.wavfile as wavfile
 from transformers import AutoProcessor, MusicgenForConditionalGeneration
 model_id, prompt_file, secs, out = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
+half = len(sys.argv) > 5 and sys.argv[5] == "1"   # fp16: duży model mieści się w mniejszej karcie
+guide = float(sys.argv[6]) if len(sys.argv) > 6 else 3.0
 prompt = open(prompt_file, encoding="utf-8").read().strip()
 dev = "cuda" if torch.cuda.is_available() else "cpu"
 print("LOAD", flush=True)
 proc = AutoProcessor.from_pretrained(model_id)
-model = MusicgenForConditionalGeneration.from_pretrained(model_id).to(dev)
+dt = torch.float16 if (half and dev == "cuda") else torch.float32
+model = MusicgenForConditionalGeneration.from_pretrained(model_id, torch_dtype=dt).to(dev)
 inputs = proc(text=[prompt], padding=True, return_tensors="pt").to(dev)
 print("GEN", flush=True)
 with torch.no_grad():
-    audio = model.generate(**inputs, do_sample=True, guidance_scale=3.0, max_new_tokens=int(secs * 50) + 6)
+    audio = model.generate(**inputs, do_sample=True, guidance_scale=guide, max_new_tokens=int(secs * 50) + 6)
 sr = model.config.audio_encoder.sampling_rate
 a = audio[0, 0].float().cpu().numpy()
 a = a / max(1e-6, float(np.abs(a).max())) * 0.9
@@ -114,8 +159,95 @@ def media_edit_download(url, dst):
     os.replace(tmp, dst)
 
 
-def tts(studio, text, out_wav, voice="gosia", status=None, cancel=None, speed=1.0):
-    """Tekst po polsku -> wav (Piper, procesor - działa na każdym komputerze)."""
+XTTS_SCRIPT = r'''
+import sys, os, torch
+os.environ["COQUI_TOS_AGREED"] = "1"   # ustawiane dopiero po zgodzie użytkownika na licencję CPML (okno w aplikacji)
+from TTS.api import TTS
+out, text_file, speaker, speed = sys.argv[1:5]
+text = open(text_file, encoding="utf-8").read()
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+print("LOAD", flush=True)
+tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(dev)
+print("GEN", flush=True)
+tts.tts_to_file(text=text, speaker=speaker, language="pl", file_path=out, speed=float(speed), split_sentences=True)
+'''
+XTTS_SPEAKERS = {"gosia": "Claribel Dervla", "darkman": "Damien Black"}  # wbudowane głosy XTTS (żeński / męski)
+
+
+def xtts_consent_file(studio):
+    return os.path.join(studio.dir, "xtts_licencja_zaakceptowana.txt")
+
+
+def xtts_consent(studio):
+    return os.path.exists(xtts_consent_file(studio))
+
+
+def xtts_set_consent(studio):
+    with open(xtts_consent_file(studio), "w", encoding="utf-8") as f:
+        f.write("Użytkownik zaakceptował licencję Coqui Public Model License (XTTS v2, użytek niekomercyjny).\n")
+
+
+def _studio_env(studio):
+    return dict(os.environ, UV_CACHE_DIR=os.path.join(studio.dir, "uv-cache"),
+                UV_PYTHON_INSTALL_DIR=os.path.join(studio.dir, "python"))
+
+
+def _has_pkg(studio, mod):
+    r = subprocess.run([studio.python, "-c", f"import {mod}"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return r.returncode == 0
+
+
+def ensure_xtts(studio, status=None):
+    """Dokłada pakiet XTTS (coqui-tts) do Pythona studia, jeśli go brak. True = gotowe."""
+    if _has_pkg(studio, "TTS"):
+        return True
+    uv = os.path.join(studio.dir, "tools", "uv.exe")
+    if not os.path.exists(uv):
+        return False
+    if status:
+        status("Instaluję pakiet XTTS (raz, ok. 1 GB)...")
+    r = subprocess.run([uv, "pip", "install", "--python", studio.python, "coqui-tts"], capture_output=True, text=True,
+                       env=_studio_env(studio), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return r.returncode == 0 and _has_pkg(studio, "TTS")
+
+
+def _xtts(studio, text, out_wav, voice, status, cancel, speed):
+    if not xtts_consent(studio):
+        raise ConsentError("Brak zgody na licencję XTTS v2.")
+    if not ensure_xtts(studio, status):
+        raise AudioError("nie udało się zainstalować pakietu XTTS")
+    tf = out_wav + ".txt"
+    with open(tf, "w", encoding="utf-8") as f:
+        f.write(text)
+
+    def st(stage):
+        if status:
+            status("Ładuję XTTS v2 (za pierwszym razem pobiera ok. 1,8 GB)..." if stage == "LOAD"
+                   else "💎 XTTS v2 nagrywa głos (naturalnie, ale powoli)...")
+    try:
+        _py(studio, XTTS_SCRIPT, [out_wav, tf, XTTS_SPEAKERS.get(voice, XTTS_SPEAKERS["gosia"]), speed], st, cancel)
+    finally:
+        if os.path.exists(tf):
+            os.remove(tf)
+    if not os.path.exists(out_wav):
+        raise AudioError("XTTS nie zapisał nagrania")
+    return out_wav
+
+
+def tts(studio, text, out_wav, voice="gosia", status=None, cancel=None, speed=1.0, hyper=False):
+    """Tekst po polsku -> wav. Zwykle Piper (procesor, działa wszędzie); hyper = XTTS v2 (naturalny głos),
+    a gdy XTTS się nie uda - Piper."""
+    if hyper:
+        try:
+            return _xtts(studio, text, out_wav, voice, status, cancel, speed)
+        except ConsentError:
+            raise
+        except AudioError as e:
+            if str(e) == "Przerwano.":
+                raise
+            if status:
+                status(f"XTTS nie wyszedł ({str(e)[:90]}) - nagrywam zwykłym głosem Piper...")
     model = voice_model(studio, voice, status)
     tf = out_wav + ".txt"
     with open(tf, "w", encoding="utf-8") as f:
@@ -142,21 +274,37 @@ def free_gpu():
         pass
 
 
-def music(studio, prompt_en, seconds, out_wav, size=None, status=None, cancel=None):
-    """Angielski opis muzyki -> wav (MusicGen). Pierwsze użycie pobiera model (small ok. 1,2 GB)."""
+def music(studio, prompt_en, seconds, out_wav, size=None, status=None, cancel=None, hyper=False):
+    """Angielski opis muzyki -> wav (MusicGen). Pierwsze użycie pobiera model (small ok. 1,2 GB).
+    hyper: największy model mieszczący się w karcie (fp16); gdy zabraknie pamięci, schodzi o stopień niżej."""
     free_gpu()
-    size = size or MUSIC_SIZE
+    size = best_music_size() if hyper else (size or MUSIC_SIZE)
     secs = max(3, min(MAX_MUSIC, seconds))
     pf = out_wav + ".prompt.txt"
     with open(pf, "w", encoding="utf-8") as f:
         f.write(prompt_en)
+    names = {"small": "small, 1,2 GB", "medium": "medium, ok. 3,3 GB", "large": "large, ok. 6,5 GB"}
+    tries = [size] + ([s for s in reversed(MUSIC_ORDER[:MUSIC_ORDER.index(size)])] if hyper else [])
+    cur = {"s": size}
 
     def st(stage):
         if status:
-            status("Ładuję MusicGen (za pierwszym razem pobiera ok. 1,2 GB)..." if stage == "LOAD"
-                   else f"Kurczak komponuje muzykę ({secs:.0f} s)...")
+            status(f"Ładuję MusicGen {names.get(cur['s'], cur['s'])} (za pierwszym razem pobiera model)..." if stage == "LOAD"
+                   else f"Kurczak komponuje muzykę ({secs:.0f} s" + (", 💎 hyper" if hyper else "") + ")...")
     try:
-        _py(studio, MUSIC_SCRIPT, [MUSIC_MODELS.get(size, MUSIC_MODELS["small"]), pf, secs, out_wav], st, cancel)
+        for i, s in enumerate(tries):
+            cur["s"] = s
+            try:
+                _py(studio, MUSIC_SCRIPT, [MUSIC_MODELS.get(s, MUSIC_MODELS["small"]), pf, secs, out_wav,
+                                           "1" if hyper else "0", "4.0" if hyper else "3.0"], st, cancel)
+                break
+            except AudioError as e:
+                oom = "out of memory" in str(e).lower() or "outofmemory" in str(e).lower()
+                if not (hyper and oom and i < len(tries) - 1):
+                    raise
+                free_gpu()
+                if status:
+                    status(f"MusicGen {s} nie mieści się w karcie - próbuję {tries[i + 1]}...")
     finally:
         if os.path.exists(pf):
             os.remove(pf)
@@ -293,15 +441,46 @@ def wf_song(tags, lyrics, seconds, seed, steps=50, prefix="chicken_song"):
     }
 
 
-def song(studio, tags, lyrics, seconds, out_mp3, status=None, cancel=None, tick=None):
+SONG_STEPS = 50
+SONG_STEPS_HYPER = 100  # hyper quality: dwa razy więcej kroków = czystszy śpiew, 2x dłużej
+
+
+def song(studio, tags, lyrics, seconds, out_mp3, status=None, cancel=None, tick=None, hyper=False, lang="pl"):
     import random
     import shutil
+    if hyper:  # najlepszy dostępny model: ACE-Step 1.5 (osobny serwer); gdy zawiedzie, starszy ACE-Step v1
+        import ace15
+        try:
+            if not ace15.installed(studio):
+                ace15.install(studio, gpu_vram(), status, cancel)
+            studio.stop()  # ComfyUI zwalnia kartę dla ACE-Step 1.5
+            if status:
+                status("🎤 ACE-Step 1.5 śpiewa w trybie 💎 hyper (SFT + planista LM)...")
+            tmp_wav = out_mp3 + ".ace.wav"  # serwer ACE-Step nie ma ffmpeg, więc oddaje wav; mp3 robimy sami
+            ace15.generate(studio, tags, lyrics, seconds, tmp_wav, lang=lang, status=status, cancel=cancel,
+                           tick=tick)
+            ace15.stop_server()
+            import media_edit
+            media_edit.run_ff(studio, ["-i", tmp_wav, "-codec:a", "libmp3lame", "-q:a", "2", out_mp3], "Zapis piosenki")
+            try:
+                os.remove(tmp_wav)
+            except OSError:
+                pass
+            return out_mp3
+        except ace15.Ace15Error as e:
+            ace15.stop_server()
+            if str(e) == "Przerwano." or not song_ready(studio):
+                raise AudioError(str(e))
+            if status:
+                status("ACE-Step 1.5 zawiódł (" + str(e)[:120] + ") - używam ACE-Step v1, 100 kroków...")
     if not song_ready(studio):
         raise AudioError("Brak modelu ACE-Step - pobierz go w zakładce Piosenka (7,7 GB, raz).")
     studio.ensure_running(cancel=cancel, status=status)
     if status:
-        status("🎤 ACE-Step śpiewa (pierwszy raz ładuje 7,7 GB do pamięci)...")
+        status("🎤 ACE-Step śpiewa" + (" w trybie 💎 hyper (100 kroków)" if hyper else "") +
+               " (pierwszy raz ładuje 7,7 GB do pamięci)...")
     files = studio.run(wf_song(tags, lyrics, seconds, random.randint(1, 2 ** 31),
+                               steps=SONG_STEPS_HYPER if hyper else SONG_STEPS,
                                prefix="chicken_song_" + local_ai.stamp()), cancel, tick)
     if not files:
         raise AudioError("ACE-Step nie zwrócił piosenki.")

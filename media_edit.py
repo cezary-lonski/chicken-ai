@@ -9,6 +9,7 @@ Obrazki: przeróbka (img2img) albo ożywienie w krótki film.
 import os
 import re
 import glob
+import json
 import shutil
 import random
 import subprocess
@@ -214,7 +215,13 @@ def has_audio(studio, path):
 
 
 def scene_len(path):
-    """Długość sceny: filmy Chicken AI mają sceny po 46 klatek przy 24 kl./s, reszta - po 2 s."""
+    """Długość sceny: z pliku .json obok filmu (silnik LTX/Wan ma sceny po ok. 5 s); starsze filmy Chicken AI
+    mają sceny po 46 klatek przy 24 kl./s, reszta - po 2 s."""
+    try:
+        with open(os.path.splitext(path)[0] + ".json", encoding="utf-8") as f:
+            return float(json.load(f)["scene_s"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     if os.path.basename(path).startswith("chicken_film_"):
         return ((local_ai.FRAMES - 1) * local_ai.RIFE_MULT + 1) / 24
     return local_ai.SCENE_SECONDS

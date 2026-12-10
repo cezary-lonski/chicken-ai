@@ -1899,6 +1899,7 @@ class App(ctk.CTk):
             self.studio.stop()
             self.studio = local_ai.Studio(self.settings["studio_dir"])
             local_ai.MEDIA_DIR = os.path.join(self.studio.dir, "media")
+            local_ai.refresh_backend(self.studio)
         self.refresh_model_menu()
         self.set_status("Zapisano ustawienia" if self.has_key() else "Brak klucza API")
         self.after(2500, lambda: self.set_status(self.ready_text() if self.has_key() and not self.busy else self.status_lbl.cget("text")))
@@ -1991,7 +1992,7 @@ class App(ctk.CTk):
             return
         for w in box.winfo_children():
             w.destroy()
-        recent = [c for c in reversed(getattr(self, "chats", [])) if c.get("messages")][:3]
+        recent = [c for c in reversed(self.visible_chats()) if c.get("messages")][:3]
         for c in recent:
             t = c.get("title") or "Bez tytułu"
             t = t if len(t) <= 26 else t[:25] + "…"
@@ -2005,7 +2006,7 @@ class App(ctk.CTk):
         self.refresh_recent()
         for w in self.hist_list.winfo_children():
             w.destroy()
-        saved = [c for c in self.chats if c["messages"]]
+        saved = [c for c in self.visible_chats() if c["messages"]]
         q = self.hist_q.get().strip().lower()
         if q:
             saved = [c for c in saved if q in (c.get("title") or "").lower()
@@ -2046,7 +2047,7 @@ class App(ctk.CTk):
 
     # ---------- czat ----------
     def new_chat(self):
-        self.current = {"id": int(time.time() * 1000), "title": "", "messages": []}
+        self.current = {"id": int(time.time() * 1000), "title": "", "messages": [], "owner": self.owner()}
         self.active_tool = None
         self.render_chat()
         self.update_ph_text()
@@ -2353,6 +2354,32 @@ class App(ctk.CTk):
         if self.img_user is None:
             self.img_user = self.make_user_icon()
 
+    # ---------- czaty przypisane do konta ----------
+    def owner(self):
+        """E-mail zalogowanego konta albo None (czaty bez konta)."""
+        pr = self.settings.get("profile")
+        return (pr.get("email") or "").lower() or None if pr else None
+
+    def mine(self, chat):
+        return (chat.get("owner") or None) == self.owner()
+
+    def visible_chats(self):
+        """Zalogowany widzi wszystkie czaty swojego konta; niezalogowany tylko czaty bez konta."""
+        return [c for c in getattr(self, "chats", []) if self.mine(c)]
+
+    def adopt_anonymous_chats(self):
+        """Po zalogowaniu czaty zrobione bez konta trafiają na to konto."""
+        me = self.owner()
+        n = 0
+        if me:
+            for c in self.chats:
+                if not c.get("owner"):
+                    c["owner"] = me
+                    n += 1
+            if n:
+                save_json(CHATS_FILE, self.chats)
+        return n
+
     def refresh_account(self):
         pr = self.settings.get("profile")
         self.acct_lbl.configure(text=pr["name"] if pr else "Niezalogowany")
@@ -2363,8 +2390,8 @@ class App(ctk.CTk):
                                      text_color="#2a1f0c")
         self.acct_status.configure(
             text=f"Zalogowano jako {pr['name']} ({pr['email']})" if pr else
-            "Niezalogowany. Logowanie nie jest wymagane do korzystania z aplikacji. Zaloguj się e-mailem przyciskiem "
-            "w panelu bocznym albo kontem GitHub (przycisk w oknie logowania).")
+            "Niezalogowany. Logowanie nie jest wymagane do korzystania z aplikacji. Po zalogowaniu widzisz wszystkie "
+            "czaty swojego konta, a rozmowy zrobione bez konta dołączają do niego.")
 
     def login_button(self):
         if self.settings.get("profile"):
@@ -2620,10 +2647,17 @@ class App(ctk.CTk):
                 f.write(prof["picture"])
         self.settings["profile"] = {"name": prof["name"], "email": prof["email"], "picture": path}
         save_json(SETTINGS_FILE, self.settings)
+        n = self.adopt_anonymous_chats()
+        if self.current is not None and not self.current.get("owner"):
+            self.current["owner"] = self.owner()
         self.load_profile_icon()
         self.refresh_account()
+        if n:
+            self.acct_status.configure(text=f"Zalogowano jako {prof['name']} ({prof['email']}). "
+                                            f"Dołączyłem do konta {n} rozmów zrobionych bez logowania.")
         if not self.busy:
             self.render_chat()
+        self.refresh_history()
 
     def logout(self):
         pr = self.settings.get("profile")
@@ -2636,8 +2670,11 @@ class App(ctk.CTk):
         save_json(SETTINGS_FILE, self.settings)
         self.load_profile_icon()
         self.refresh_account()
-        if not self.busy:
+        if self.current is not None and not self.mine(self.current) and not self.busy:
+            self.new_chat()  # otwarta rozmowa należy do konta - po wylogowaniu znika z widoku
+        elif not self.busy:
             self.render_chat()
+        self.refresh_history()
 
     # ---------- poziomy i XP ----------
     def level(self):
@@ -2722,6 +2759,8 @@ class App(ctk.CTk):
             ck = local_ai.CHECKPOINT
         local_ai.IMAGE_CKPT = ck
         local_ai.IMAGE_XL = any(m["id"] == ck and m.get("xl") for m in models.CATALOG)
+        local_ai.VIDEO_BACKEND = self.settings.get("video_backend", "auto")  # auto = LTX, gdy pobrany
+        local_ai.refresh_backend(self.studio)
         if "gpu" not in self.settings:  # pierwszy start: automatyczny skan karty
             g = models.detect_gpu()
             self.settings["gpu"] = {"name": g[0], "vram": g[1], "auto": True} if g else {"name": "brak NVIDIA", "vram": 0}
@@ -2967,7 +3006,9 @@ class App(ctk.CTk):
         chat_have = models.installed_chat()
         ck_have = models.installed_checkpoints(self.studio.dir)
         cur = {"chat": self.settings["models"].get("ollama") or ollama_ai.DEFAULT_MODEL,
-               "code": self.settings.get("code_model"), "image": local_ai.IMAGE_CKPT, "video": "animatediff-sd15",
+               "code": self.settings.get("code_model"), "image": local_ai.IMAGE_CKPT,
+               "video": next((k for k, v in models.VIDEO_BACKEND_OF.items() if v == local_ai.ACTIVE_BACKEND),
+                             "animatediff-sd15"),
                "voice": "piper-pl", "music": "musicgen-" + self.settings.get("music_model", "small")}
         for kind, title in models.KINDS:
             ctk.CTkLabel(self.mw_list, text=title, font=ctk.CTkFont("Segoe UI", 17, "bold"), text_color=C_TEXT,
@@ -2979,7 +3020,9 @@ class App(ctk.CTk):
             order = ([best] if best else []) + [m for m, _ in alts] + rest
             for m in order:
                 have = (m["id"] in chat_have) if kind in models.OLLAMA_KINDS else \
-                       (m["id"] in ck_have) if kind == "image" else kind in ("video", "voice", "music")
+                       (m["id"] in ck_have) if kind == "image" else \
+                       local_ai.backend_ready(self.studio, models.VIDEO_BACKEND_OF.get(m["id"], "")) if kind == "video" \
+                       else kind in ("voice", "music")
                 using = m["id"] == cur.get(kind)
                 f = models.fit(m, d)
                 card = ctk.CTkFrame(self.mw_list, fg_color="#332d24" if using else C_BUBBLE, corner_radius=12)
@@ -3004,8 +3047,9 @@ class App(ctk.CTk):
                     txt, cmd = "Wkrótce", None
                 elif using:
                     txt, cmd = "W użyciu", None
-                elif kind == "video":
-                    txt, cmd = "—", None
+                elif kind == "video" and not have:
+                    txt, cmd = ("Zainstaluj modele", self.install_video_models) if m["id"] in models.VIDEO_BACKEND_OF \
+                        else ("—", None)
                 elif have:
                     txt, cmd = "Używaj", (lambda m=m: self.use_model(m))
                 elif kind == "image" and not m.get("url"):
@@ -3031,11 +3075,22 @@ class App(ctk.CTk):
             self.settings["music_model"] = m["id"].split("-")[1]
         elif m["kind"] == "image":
             self.settings["image_ckpt"] = m["id"]
+        elif m["kind"] == "video":
+            self.settings["video_backend"] = models.VIDEO_BACKEND_OF.get(m["id"], "auto")
         save_json(SETTINGS_FILE, self.settings)
         self.apply_models()
         self.refresh_model_menu()
         self.mw_status.configure(text=f"Teraz używam: {m['name']}")
         self.render_models()
+
+    def install_video_models(self):
+        """Modele filmowe LTX-Video i Wan (ok. 12 GB) dociąga skrypt instalatora studia w oknie konsoli."""
+        try:
+            proc = self.studio.start_install(video=True)
+        except OSError:
+            proc = None
+        self.mw_status.configure(text="Modele filmowe pobierają się w oknie konsoli (ok. 12 GB). Po zakończeniu otwórz "
+                                      "to okno ponownie." if proc else "Brak pliku install-studio.ps1 obok aplikacji.")
 
     def download_model(self, m):
         if getattr(self, "mw_busy", False):
@@ -3886,7 +3941,7 @@ class App(ctk.CTk):
         cid = (rec.get("meta") or {}).get("chat_id")
         chat = next((c for c in self.chats if cid and c.get("id") == cid), None)
         if chat is None:
-            chat = {"id": int(time.time() * 1000), "title": "Przerwany film", "messages": []}
+            chat = {"id": int(time.time() * 1000), "title": "Przerwany film", "messages": [], "owner": self.owner()}
             self.chats.append(chat)
         return chat
 
@@ -3922,6 +3977,22 @@ class App(ctk.CTk):
             self.film_head.configure(text="Zatrzymuję film...")
             threading.Thread(target=self.studio.interrupt, daemon=True).start()
 
+    def film_fun(self, sub):
+        """Do podpisu paska filmu dokładamy zmieniającą się, zabawną linijkę."""
+        import busy_fx
+        if getattr(self, "_film_fx", None) is None:
+            self._film_fx = busy_fx.Fun("film")
+        return (sub + "   ·   " if sub else "") + self._film_fx.text()
+
+    def film_fun_tick(self):
+        if not self.film:
+            self._film_fun_on = False
+            self._film_fx = None
+            return
+        head, sub = getattr(self, "_film_last", ("", ""))
+        self.film_sub.configure(text=self.film_fun(sub))
+        self.after(400, self.film_fun_tick)
+
     def show_film_chat(self):
         chat = (self.film or {}).get("chat") or getattr(self, "film_done_chat", None)
         if chat is not None and not self.busy:
@@ -3936,7 +4007,7 @@ class App(ctk.CTk):
         """Nowy film ze Studia: kręci się jak z czatu (we własnym czacie), a gotowy otwiera się w Studiu."""
         if self.film:
             return "Już kręci się jeden film - poczekaj, aż skończy (pasek u góry)."
-        chat = {"id": int(time.time() * 1000), "title": "🎬 " + desc[:36], "messages": [
+        chat = {"id": int(time.time() * 1000), "title": "🎬 " + desc[:36], "owner": self.owner(), "messages": [
             {"role": "user", "content": desc}]}
         self.start_film(chat, desc, n, audio=audio)
         if self.film:
@@ -4239,8 +4310,12 @@ class App(ctk.CTk):
                     film, v = val
                     if film is self.film:
                         head, sub = v if isinstance(v, tuple) else (v, "")
+                        self._film_last = (head, sub)
                         self.film_head.configure(text="🎬 " + head)
-                        self.film_sub.configure(text=sub)
+                        self.film_sub.configure(text=self.film_fun(sub))
+                        if not getattr(self, "_film_fun_on", False):
+                            self._film_fun_on = True
+                            self.after(1000, self.film_fun_tick)
                 elif kind == "film_end":
                     self.on_film_end(*val)
                 elif kind == "status":

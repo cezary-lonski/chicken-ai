@@ -1,4 +1,4 @@
-"""Lokalne obrazki i filmy przez ComfyUI (Stable Diffusion 1.5 + AnimateDiff + RIFE).
+﻿"""Lokalne obrazki i filmy przez ComfyUI (Stable Diffusion 1.5 + AnimateDiff + RIFE).
 
 Wszystko działa na karcie graficznej tego komputera, bez kluczy API. ComfyUI z modelami siedzi
 w folderze "studio" (domyślnie D:\\ChickenAI-Studio); Chicken AI sam uruchamia jego serwer w tle
@@ -6,8 +6,10 @@ i wysyła mu zlecenia przez lokalne API (http://127.0.0.1:8188).
 """
 import os
 import re
+import sys
 import json
 import glob
+import shutil
 import time
 import random
 import datetime
@@ -37,7 +39,12 @@ def find_studio(preferred=None):
     for c in cands:
         if c and os.path.exists(os.path.join(c, "ComfyUI", "main.py")):
             return c
-    return preferred or DEFAULT_STUDIO
+    # studia jeszcze nie ma: zapisany folder bierzemy tylko, jeśli jego dysk istnieje (stare ustawienia z innego
+    # komputera, np. D:\ChickenAI-Studio, kończyły się błędem przy tworzeniu folderów i nieotwierającymi się zakładkami)
+    drive = os.path.splitdrive(preferred or "")[0]
+    if preferred and (not drive or os.path.isdir(drive + "\\")):
+        return preferred
+    return DEFAULT_STUDIO
 PORT = 8188
 BASE = f"http://127.0.0.1:{PORT}"
 CHECKPOINT = "DreamShaper_8_pruned.safetensors"  # SD 1.5 - filmy (AnimateDiff) zawsze na nim
@@ -49,7 +56,8 @@ FRAMES = 16          # AnimateDiff: 16 klatek = 2 s przy 8 kl./s
 BASE_FPS = 8
 RIFE_MULT = 3        # 8 kl./s -> 24 kl./s
 NEGATIVE = ("worst quality, low quality, blurry, deformed, ugly, bad anatomy, extra limbs, watermark, text, "
-            "signature, jpeg artifacts")
+            "signature, jpeg artifacts, flamingo, stork, heron, wading bird, long legs, red legs, pheasant, "
+            "spotted feathers")
 
 
 class LocalError(Exception):
@@ -65,7 +73,11 @@ MEDIA_DIR = None  # podręczny folder aplikacji (ustawia okno: <studio>/media); 
 
 def media_dir(sub):
     d = os.path.join(MEDIA_DIR or os.path.join(DEFAULT_STUDIO, "media"), sub)
-    os.makedirs(d, exist_ok=True)
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:  # dysk studia nie istnieje albo brak praw - pliki lądują w danych aplikacji
+        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ChickenAI", "media", sub)
+        os.makedirs(d, exist_ok=True)
     return d
 
 
@@ -125,6 +137,24 @@ class Studio:
         }
         return [k for k, p in need.items() if not os.path.exists(p)]
 
+    # ---------- instalacja studia ----------
+    def install_script(self):
+        """install-studio.ps1 leży obok ChickenAI.exe (instalator go tam kładzie) albo obok kodu źródłowego."""
+        base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+        p = os.path.join(base, "install-studio.ps1")
+        return p if os.path.exists(p) else None
+
+    def start_install(self, video=False):
+        """Otwiera okno konsoli z instalatorem studia (ComfyUI, modele). None, jeśli brak skryptu."""
+        script = self.install_script()
+        if not script:
+            return None
+        cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+               "-StudioDir", self.dir, "-Pause"]
+        if video:
+            cmd.append("-Video")
+        return subprocess.Popen(cmd, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+
     # ---------- serwer ----------
     def _get(self, path, timeout=10):
         with urllib.request.urlopen(BASE + path, timeout=timeout) as r:
@@ -142,7 +172,8 @@ class Studio:
             return
         miss = self.missing()
         if miss:
-            raise LocalError("Lokalne studio nie jest zainstalowane w " + self.dir + ". Brakuje: " + ", ".join(miss) + ".")
+            raise LocalError("Lokalne studio nie jest zainstalowane w " + self.dir + ". Brakuje: " + ", ".join(miss) +
+                             ". Wejdź w zakładkę Studio i kliknij „Zainstaluj studio”.")
         if self.proc is None or self.proc.poll() is not None:
             if status:
                 status("Uruchamiam lokalne studio (ComfyUI)...")
@@ -212,7 +243,26 @@ class Studio:
         return None
 
     # ---------- zlecenia ----------
+    def ipa_ready(self):
+        m = os.path.join(self.comfy, "models")
+        return (os.path.isdir(os.path.join(self.comfy, "custom_nodes", "ComfyUI_IPAdapter_plus")) and
+                os.path.exists(os.path.join(m, "ipadapter", "ip-adapter_sd15.safetensors")) and
+                os.path.exists(os.path.join(m, "clip_vision", "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors")))
+
+    def prepare_hen_ref(self, workflow):
+        """Zdjęcie wzorcowe kury trafia do ComfyUI; gdy IP-Adapter nie jest zainstalowany, pomijamy wzorzec."""
+        if "ipa_img" not in workflow:
+            return
+        src = hen_ref_path()
+        if src and self.ipa_ready():
+            dst_dir = os.path.join(self.comfy, "input")
+            os.makedirs(dst_dir, exist_ok=True)
+            shutil.copy(src, os.path.join(dst_dir, HEN_REF))
+        else:
+            strip_hen_ref(workflow)
+
     def run(self, workflow, cancel=None, tick=None, timeout=3600, preview=None):
+        self.prepare_hen_ref(workflow)
         req_body = {"prompt": workflow, "client_id": "chicken-ai"}
         if preview:  # podgląd kroków tylko dla tego zlecenia (np. rysowanie na żywo w Studiu)
             req_body["extra_data"] = {"preview_method": preview}
@@ -260,11 +310,50 @@ class Studio:
             time.sleep(1)
 
 
+# ---------- wzorzec kury (IP-Adapter): kurczak ma wyglądać jak na zdjęciu kura_wzorzec.jpg ----------
+HEN_REF = "kura_wzorzec.jpg"
+HEN_WEIGHT = 0.55
+HEN_RE = re.compile(r"\b(chicken|hen|rooster|cockerel)s?\b", re.I)
+
+
+def hen_ref_path():
+    for d in (getattr(sys, "_MEIPASS", None), os.path.dirname(os.path.abspath(__file__)),
+              os.path.dirname(os.path.abspath(sys.argv[0] or "."))):
+        if d and os.path.exists(os.path.join(d, HEN_REF)):
+            return os.path.join(d, HEN_REF)
+    return None
+
+
+def add_hen_ref(wf, prompt, weight=None):
+    """Gdy w opisie jest kurczak: model dostaje zdjęcie wzorcowe (IP-Adapter), więc rysuje TĘ kurę."""
+    if not HEN_RE.search(prompt or ""):
+        return wf
+    for k, n in wf.items():
+        if n["inputs"].get("model") == ["1", 0]:
+            n["inputs"]["model"] = ["ipa", 0]
+    wf["ipa_img"] = {"class_type": "LoadImage", "inputs": {"image": HEN_REF}}
+    wf["ipa_ld"] = {"class_type": "IPAdapterUnifiedLoader", "inputs": {
+        "model": ["1", 0], "preset": "STANDARD (medium strength)"}}
+    wf["ipa"] = {"class_type": "IPAdapter", "inputs": {
+        "model": ["ipa_ld", 0], "ipadapter": ["ipa_ld", 1], "image": ["ipa_img", 0],
+        "weight": HEN_WEIGHT if weight is None else weight, "weight_type": "standard", "combine_embeds": "concat",
+        "start_at": 0.0, "end_at": 1.0, "embeds_scaling": "V only"}}
+    return wf
+
+
+def strip_hen_ref(wf):
+    for k in ("ipa_img", "ipa_ld", "ipa"):
+        wf.pop(k, None)
+    for n in wf.values():
+        if n["inputs"].get("model") == ["ipa", 0]:
+            n["inputs"]["model"] = ["1", 0]
+
+
 # ---------- przepływy (workflow API ComfyUI) ----------
 def wf_image(prompt, seed, width=None, height=None, steps=25, prefix="chicken_img"):
     width = width or (1024 if IMAGE_XL else 512)
     height = height or (1024 if IMAGE_XL else 512)
-    return {
+    return add_hen_ref({
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": IMAGE_CKPT}},
         "2": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
         "3": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE, "clip": ["1", 1]}},
@@ -275,10 +364,11 @@ def wf_image(prompt, seed, width=None, height=None, steps=25, prefix="chicken_im
             "denoise": 1.0}},
         "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
         "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": prefix}},
-    }
+    }, prompt)
 
 
-def wf_clip(prompt, seed, rife, width=512, height=512, steps=20, prefix="chicken_clip"):
+def wf_clip(prompt, seed, rife, width=512, height=512, steps=20, prefix="chicken_clip", camera=None):
+    """AnimateDiff. camera = (plik motion LoRA, siła) - ruch kamery: zoom, przesuw, pochylenie."""
     wf = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CHECKPOINT}},
         "2": {"class_type": "ADE_AnimateDiffLoaderGen1", "inputs": {
@@ -292,6 +382,9 @@ def wf_clip(prompt, seed, rife, width=512, height=512, steps=20, prefix="chicken
             "denoise": 1.0}},
         "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
     }
+    if camera:
+        wf["2a"] = {"class_type": "ADE_AnimateDiffLoRALoader", "inputs": {"name": camera[0], "strength": camera[1]}}
+        wf["2"]["inputs"]["motion_lora"] = ["2a", 0]
     frames = ["7", 0]
     if rife:
         wf["8"] = {"class_type": "RIFE VFI", "inputs": {
@@ -300,11 +393,184 @@ def wf_clip(prompt, seed, rife, width=512, height=512, steps=20, prefix="chicken
             "dtype": "float32", "torch_compile": False, "batch_size": 1}}  # GTX 10xx: fp16 jest wolne
         frames = ["8", 0]
     wf["9"] = {"class_type": "SaveImage", "inputs": {"images": frames, "filename_prefix": prefix}}
-    return wf
+    return add_hen_ref(wf, prompt)
 
 
 IMG_STEPS = 25
 CLIP_STEPS = 20
+
+
+# ---------- silniki filmu: AnimateDiff, LTX-Video, Wan ----------
+VIDEO_BACKEND = "auto"   # auto | animatediff | ltx | wan (ustawia aplikacja z ustawień)
+ACTIVE_BACKEND = "animatediff"
+CROSSFADE = 0.5          # płynne przejścia między scenami (s); 0 = twarde cięcia
+SHARPEN = True           # każda scena: powiększenie (lanczos) + wyostrzenie przy sklejaniu
+
+LTX_CKPT = "ltxv-2b-0.9.8-distilled-fp8.safetensors"
+LTX_TEXT = "t5xxl_fp8_e4m3fn.safetensors"
+WAN_UNET = "wan2.1_t2v_1.3B_fp16.safetensors"
+WAN_TEXT = "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+WAN_VAE = "wan_2.1_vae.safetensors"
+
+STYLE_VIDEO = "cinematic lighting, smooth natural motion, highly detailed"
+NEGATIVE_VIDEO = ("worst quality, inconsistent motion, blurry, jittery, distorted, deformed, watermark, text, "
+                  "subtitles, static, still image")
+
+# frames = klatek na scenę z modelu, fps = ich tempo, mult = mnożnik RIFE, size = rozdzielczość, scale = powiększenie
+BACKENDS = {
+    "animatediff": {"name": "AnimateDiff v2 (SD 1.5)", "frames": 16, "fps": 8, "mult": 3, "size": (512, 512),
+                    "scale": 2.0, "steps": CLIP_STEPS},
+    "ltx": {"name": "LTX-Video 2B distilled", "frames": 121, "fps": 24, "mult": 1, "size": (768, 512),
+            "scale": 1.5, "steps": 8, "timing": {"clip_step": 6.0, "clip_over": 70.0, "start": 40.0}},
+    "wan": {"name": "Wan 2.1 1.3B", "frames": 81, "fps": 16, "mult": 2, "size": (832, 480),
+            "scale": 1.5, "steps": 20, "timing": {"clip_step": 22.0, "clip_over": 90.0, "start": 40.0}},
+}
+
+
+def backend_files(studio, be):
+    """Pliki modeli potrzebne silnikowi (AnimateDiff ma swoje w Studio.missing())."""
+    m = os.path.join(studio.comfy, "models")
+    if be == "ltx":
+        return {"model LTX-Video": os.path.join(m, "checkpoints", LTX_CKPT),
+                "enkoder tekstu T5": os.path.join(m, "text_encoders", LTX_TEXT)}
+    if be == "wan":
+        return {"model Wan 2.1 1.3B": os.path.join(m, "diffusion_models", WAN_UNET),
+                "enkoder tekstu UMT5": os.path.join(m, "text_encoders", WAN_TEXT),
+                "VAE Wan": os.path.join(m, "vae", WAN_VAE)}
+    return {}
+
+
+def backend_missing(studio, be):
+    return [k for k, p in backend_files(studio, be).items() if not os.path.exists(p)]
+
+
+def backend_ready(studio, be):
+    return be == "animatediff" or (be in BACKENDS and not backend_missing(studio, be))
+
+
+def pick_backend(studio, want=None):
+    """Wybrany silnik, a gdy jego modeli brak (albo 'auto') - najlepszy gotowy: LTX, inaczej AnimateDiff."""
+    want = want or VIDEO_BACKEND
+    if want in BACKENDS and backend_ready(studio, want):
+        return want
+    if want == "auto" and backend_ready(studio, "ltx"):
+        return "ltx"
+    return "animatediff"
+
+
+def refresh_backend(studio):
+    """Ustawia aktywny silnik i długość jednej sceny (AnimateDiff 2 s, LTX i Wan ok. 5 s)."""
+    global ACTIVE_BACKEND, SCENE_SECONDS
+    ACTIVE_BACKEND = pick_backend(studio)
+    B = BACKENDS[ACTIVE_BACKEND]
+    SCENE_SECONDS = B["frames"] / B["fps"]
+    return ACTIVE_BACKEND
+
+
+def _mult(B, rife):
+    return B["mult"] if rife else 1
+
+
+def need_frames(B, rife):
+    """Ile klatek (PNG) ma kompletna scena po RIFE."""
+    m = _mult(B, rife)
+    return (B["frames"] - 1) * m + 1 if m > 1 else B["frames"]
+
+
+def scene_fps(B, rife):
+    return B["fps"] * _mult(B, rife)
+
+
+# --- ruch kamery w AnimateDiff (motion LoRA v2 autorów AnimateDiff) ---
+CAMERA_LORAS = {"zoomin": "v2_lora_ZoomIn.ckpt", "zoomout": "v2_lora_ZoomOut.ckpt",
+                "panleft": "v2_lora_PanLeft.ckpt", "panright": "v2_lora_PanRight.ckpt",
+                "tiltup": "v2_lora_TiltUp.ckpt", "tiltdown": "v2_lora_TiltDown.ckpt"}
+CAMERA_STRENGTH = 0.8
+_CAMERA_RULES = [(k, re.compile(p, re.I)) for k, p in (
+    ("zoomout", r"zoom(?:ing)? out|pull(?:s|ing)? back|pulled back"),
+    ("tiltup", r"tilt\w* up|looking up|camera (?:rising|rises|climbing)|rising|climbing"),
+    ("tiltdown", r"tilt\w* down|looking down|descend\w*"),
+    ("panleft", r"pan\w* left|track\w* left"),
+    ("panright", r"pan\w* right|track\w* right|slow pan|panning|orbit\w*"),
+    ("zoomin", r"zoom(?:ing)? in|push\w* (?:in|through|forward)|dolly|approach\w*|"
+               r"(?:glid|mov|rush|walk|creep|track)\w* (?:fast )?(?:forward|along|down|through|toward)|flyover|fly[- ]?through|drone"),
+)]
+
+
+def camera_lora(scene):
+    """Klucz ruchu kamery rozpoznany w opisie sceny (po angielsku) albo None."""
+    for key, rx in _CAMERA_RULES:
+        if rx.search(scene):
+            return key
+    return None
+
+
+def camera_for(studio, scene):
+    """(plik LoRA, siła) dla sceny, jeśli LoRA jest pobrana w studiu; inaczej None."""
+    name = CAMERA_LORAS.get(camera_lora(scene))
+    if name and os.path.exists(os.path.join(studio.comfy, "models", "animatediff_motion_lora", name)):
+        return (name, CAMERA_STRENGTH)
+    return None
+
+
+def _rife_node(src, mult):
+    return {"class_type": "RIFE VFI", "inputs": {
+        "frames": src, "ckpt_name": RIFE_MODEL, "clear_cache_after_n_frames": 10, "multiplier": mult,
+        "fast_mode": True, "ensemble": True, "scale_factor": 1.0,
+        "dtype": "float32", "torch_compile": False, "batch_size": 1}}
+
+
+def wf_ltx(prompt, seed, width=768, height=512, frames=121, steps=8, prefix="chicken_clip"):
+    """LTX-Video 2B distilled (natywne węzły ComfyUI): 5 s, 24 kl./s, bez RIFE. frames = 8n+1."""
+    return {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": LTX_CKPT}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": LTX_TEXT, "type": "ltxv"}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE_VIDEO, "clip": ["2", 0]}},
+        "5": {"class_type": "LTXVConditioning", "inputs": {"positive": ["3", 0], "negative": ["4", 0],
+                                                           "frame_rate": 24.0}},
+        "6": {"class_type": "EmptyLTXVLatentVideo", "inputs": {"width": width, "height": height, "length": frames,
+                                                               "batch_size": 1}},
+        "7": {"class_type": "KSampler", "inputs": {
+            "model": ["1", 0], "positive": ["5", 0], "negative": ["5", 1], "latent_image": ["6", 0], "seed": seed,
+            "steps": steps, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["1", 2]}},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}},
+    }
+
+
+def wf_wan(prompt, seed, rife, width=832, height=480, frames=81, steps=20, prefix="chicken_clip"):
+    """Wan 2.1 T2V 1.3B: spójniejszy ruch niż AnimateDiff, 5 s w 16 kl./s (RIFE podwaja do 32)."""
+    wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": WAN_UNET, "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": WAN_TEXT, "type": "wan"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": WAN_VAE}},
+        "4": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": 8.0}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE_VIDEO, "clip": ["2", 0]}},
+        "7": {"class_type": "EmptyHunyuanLatentVideo", "inputs": {"width": width, "height": height, "length": frames,
+                                                                  "batch_size": 1}},
+        "8": {"class_type": "KSampler", "inputs": {
+            "model": ["4", 0], "positive": ["5", 0], "negative": ["6", 0], "latent_image": ["7", 0], "seed": seed,
+            "steps": steps, "cfg": 6.0, "sampler_name": "uni_pc", "scheduler": "simple", "denoise": 1.0}},
+        "9": {"class_type": "VAEDecode", "inputs": {"samples": ["8", 0], "vae": ["3", 0]}},
+    }
+    out = ["9", 0]
+    if rife:
+        wf["10"] = _rife_node(out, BACKENDS["wan"]["mult"])
+        out = ["10", 0]
+    wf["11"] = {"class_type": "SaveImage", "inputs": {"images": out, "filename_prefix": prefix}}
+    return wf
+
+
+def clip_workflow(studio, be, scene, seed, rife, prefix):
+    """Zlecenie ComfyUI dla jednej sceny wybranym silnikiem."""
+    B = BACKENDS[be]
+    if be == "ltx":
+        return wf_ltx(f"{scene}, {STYLE_VIDEO}", seed, B["size"][0], B["size"][1], B["frames"], B["steps"], prefix)
+    if be == "wan":
+        return wf_wan(f"{scene}, {STYLE_VIDEO}", seed, rife, B["size"][0], B["size"][1], B["frames"], B["steps"], prefix)
+    return wf_clip(f"{scene}, {STYLE}", seed, rife, steps=CLIP_STEPS, prefix=prefix, camera=camera_for(studio, scene))
 
 
 def fmt_left(sec):
@@ -327,22 +593,31 @@ class Job:
     DEFAULTS = {"llm": 15.0, "start": 25.0, "img_step": 1.8, "img_over": 12.0, "clip_step": 19.0,
                 "clip_over": 20.0, "join": 6.0}
 
-    def __init__(self, studio, kind, parts=1, status=None, with_llm=True):
+    def __init__(self, studio, kind, parts=1, status=None, with_llm=True, backend=None):
         self.studio, self.kind, self.parts, self.status = studio, kind, parts, status
         self.with_llm = with_llm
-        self.path = os.path.join(studio.dir, "timings.json")
-        self.T = dict(self.DEFAULTS)
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                self.T.update({k: float(v) for k, v in json.load(f).items() if k in self.DEFAULTS})
-        except Exception:
-            pass
+        self.set_backend(backend or ACTIVE_BACKEND)
         self.need_start = not studio.alive()
         self.cur, self.cur_t = None, time.time()
         self.step = None        # (a, b) z paska postępu
         self.step1_t = None     # kiedy pojawił się krok 1 (od niego liczymy tempo)
         self.measured = {}
         self.queued = False
+
+    def set_backend(self, be):
+        """Silnik filmu wyznacza liczbę kroków (do paska postępu) i zapamiętane czasy (osobno dla każdego)."""
+        if be not in BACKENDS:
+            be = "animatediff"
+        B = BACKENDS[be]
+        self.backend, self.clip_steps = be, B["steps"]
+        self.path = os.path.join(self.studio.dir, "timings.json" if be == "animatediff" else f"timings_{be}.json")
+        self.T = dict(self.DEFAULTS)
+        self.T.update(B.get("timing", {}))
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                self.T.update({k: float(v) for k, v in json.load(f).items() if k in self.DEFAULTS})
+        except Exception:
+            pass
 
     # ---------- plan ----------
     def plan(self):
@@ -355,7 +630,7 @@ class Job:
             ph.append(("draw", IMG_STEPS * self.T["img_step"] + self.T["img_over"]))
         else:
             for i in range(1, self.parts + 1):
-                ph.append((f"part{i}", CLIP_STEPS * self.T["clip_step"] + self.T["clip_over"]))
+                ph.append((f"part{i}", self.clip_steps * self.T["clip_step"] + self.T["clip_over"]))
             ph.append(("join", self.T["join"]))
         return ph
 
@@ -439,7 +714,7 @@ class Job:
             self.emit()
             return
         self.queued = False
-        steps = IMG_STEPS if self.kind == "image" else CLIP_STEPS
+        steps = IMG_STEPS if self.kind == "image" else self.clip_steps
         if prog and prog[1] == steps:  # inne paski (np. RIFE) ignorujemy
             if prog[0] >= 1 and self.step1_t is None:
                 self.step1_t = time.time()
@@ -453,7 +728,7 @@ class Job:
         if phase in ("llm", "start", "join"):
             self.measured[phase] = dur
         elif phase == "draw" or phase.startswith("part"):
-            key, n = ("clip", CLIP_STEPS) if phase.startswith("part") else ("img", IMG_STEPS)
+            key, n = ("clip", self.clip_steps) if phase.startswith("part") else ("img", IMG_STEPS)
             per = self.measured.get(key + "_step")
             if per:
                 self.measured[key + "_over"] = max(0.0, dur - n * per)
@@ -552,43 +827,59 @@ def drop_unfinished(studio, run_id):
 def scene_frames(studio, rec, i):
     """Klatki gotowej sceny i z zapisu (pusta lista, jeśli scena nie jest kompletna)."""
     files = sorted(glob.glob(os.path.join(studio.comfy, "output", f"chicken_film_{rec['run_id']}_{i}_*.png")))
-    need = (FRAMES - 1) * RIFE_MULT + 1 if rec.get("rife", True) else FRAMES
-    return files if len(files) >= need else []
+    B = BACKENDS.get(rec.get("backend", "animatediff"), BACKENDS["animatediff"])
+    return files if len(files) >= need_frames(B, rec.get("rife", True)) else []
 
 
-def make_local_film(studio, scenes, cancel=None, status=None, job=None, resume=None, meta=None):
+def make_local_film(studio, scenes, cancel=None, status=None, job=None, resume=None, meta=None, backend=None):
     """scenes: lista angielskich opisów. Zwraca (ścieżka_mp4, ścieżka_miniatury).
+    Silnik: AnimateDiff, LTX-Video albo Wan (backend=None -> ustawienie aplikacji / najlepszy gotowy).
     Postęp zapisuje w unfinished_film.json - po awarii (uśpienie, reset sterownika) film da się dokończyć (resume=zapis)."""
     n = len(scenes)
-    job = job or Job(studio, "film", parts=n, status=status, with_llm=False)
+    be = resume.get("backend", "animatediff") if resume else pick_backend(studio, backend)
+    job = job or Job(studio, "film", parts=n, status=status, with_llm=False, backend=be)
     job.parts = n
+    job.set_backend(be)
     job.enter("start")
     studio.ensure_running(cancel)
-    rife = studio.has_node("RIFE VFI")
+    rife = studio.has_node("RIFE VFI") if BACKENDS[be]["mult"] > 1 else False
     if resume:
-        rec = dict(resume, scenes=scenes, rife=rife)
+        rec = dict(resume, scenes=scenes, rife=rife, backend=be)
     else:  # ten sam seed we wszystkich częściach = spójniejszy wygląd
         rec = {"run_id": stamp(), "seed": random.randint(1, 2 ** 31), "scenes": scenes, "rife": rife,
-               "meta": meta or {}}
+               "backend": be, "meta": meta or {}}
     rec.pop("done", None)
-    with open(unfinished_path(studio, rec["run_id"]), "w", encoding="utf-8") as f:
-        json.dump(rec, f, ensure_ascii=False, indent=1)
+
+    def save_rec():
+        with open(unfinished_path(studio, rec["run_id"]), "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, indent=1)
+    save_rec()
     run_id, seed = rec["run_id"], rec["seed"]
-    all_frames = []
+    per_scene = []  # klatki każdej sceny osobno (potrzebne do płynnych przejść)
     for i, scene in enumerate(scenes, 1):
         ready = scene_frames(studio, rec, i)
         if ready:  # scena policzona przed awarią
-            all_frames += ready
+            per_scene.append(ready)
             continue
         job.enter(f"part{i}")
         files = None
         for attempt in (1, 2):  # przy długim filmie jedna nieudana scena nie może zepsuć całej nocy
             try:
-                files = studio.run(wf_clip(f"{scene}, {STYLE}", seed, rife, steps=CLIP_STEPS,
-                                           prefix=f"chicken_film_{run_id}_{i}"), cancel, job.tick)
+                files = studio.run(clip_workflow(studio, be, scene, seed, rife, f"chicken_film_{run_id}_{i}"),
+                                   cancel, job.tick)
             except Cancelled:
                 raise
-            except Exception:
+            except Exception as e:
+                if be != "animatediff" and not per_scene and "odrzuci" in str(e):
+                    # LTX/Wan nie ruszył (brak węzła w starym ComfyUI albo modelu) - kręcimy AnimateDiffem
+                    be = "animatediff"
+                    rife = studio.has_node("RIFE VFI")
+                    rec.update(backend=be, rife=rife)
+                    save_rec()
+                    job.set_backend(be)
+                    if status:
+                        status(("Nowy silnik filmu nie ruszył - kręcę AnimateDiffem", ""))
+                    continue
                 if n == 1 or attempt == 2:
                     if n == 1:
                         raise
@@ -598,11 +889,11 @@ def make_local_film(studio, scenes, cancel=None, status=None, job=None, resume=N
             if files:
                 break
         if files:
-            all_frames += sorted(files)
-    if not all_frames:
+            per_scene.append(sorted(files))
+    if not per_scene:
         raise LocalError("Żadna scena nie zwróciła klatek.")
     job.enter("join")
-    out, thumb = join_frames(studio, all_frames, run_id, rife)
+    out, thumb = join_film(studio, per_scene, run_id, be, rife)
     drop_unfinished(studio, run_id)
     job.finish()
     return out, thumb
@@ -610,17 +901,115 @@ def make_local_film(studio, scenes, cancel=None, status=None, job=None, resume=N
 
 def join_saved(studio, rec):
     """Skleja same gotowe sceny przerwanego filmu. Zwraca (mp4, miniatura, liczba_scen)."""
-    frames, done = [], 0
+    per_scene = []
     for i in range(1, len(rec["scenes"]) + 1):
         f = scene_frames(studio, rec, i)
         if f:
-            frames += f
-            done += 1
-    if not frames:
+            per_scene.append(f)
+    if not per_scene:
         raise LocalError("Ten film nie ma jeszcze żadnej gotowej sceny.")
-    out, thumb = join_frames(studio, frames, rec["run_id"], rec.get("rife", True))
+    out, thumb = join_film(studio, per_scene, rec["run_id"], rec.get("backend", "animatediff"), rec.get("rife", True))
     drop_unfinished(studio, rec["run_id"])
-    return out, thumb, done
+    return out, thumb, len(per_scene)
+
+
+def _ff(studio, args, what="ffmpeg"):
+    r = subprocess.run([studio.ffmpeg(), "-y", "-v", "error"] + args, capture_output=True, text=True, errors="replace",
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0:
+        raise LocalError(f"{what} nie wyszedł: " + r.stderr[-400:])
+
+
+def _even(x):
+    return max(2, int(round(x / 2)) * 2)
+
+
+def encode_scene(studio, frames, fps, B, minterp, dst, lst):
+    """Klatki jednej sceny -> mp4 24 kl./s; z powiększeniem (lanczos) i delikatnym wyostrzeniem (SHARPEN)."""
+    with open(lst, "w", encoding="utf-8") as f:
+        for p in frames:
+            f.write("file '" + p.replace("\\", "/").replace("'", r"'\''") + "'\n")
+            f.write(f"duration {1 / fps:.6f}\n")
+        f.write("file '" + frames[-1].replace("\\", "/").replace("'", r"'\''") + "'\n")
+    vf = []
+    if minterp:  # AnimateDiff bez RIFE: 8 -> 24 kl./s przez ffmpeg
+        vf.append("minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:vsbmc=1")
+    if SHARPEN:
+        w, h = B["size"]
+        vf += [f"scale={_even(w * B['scale'])}:{_even(h * B['scale'])}:flags=lanczos", "unsharp=5:5:0.6:5:5:0.0"]
+    vf += ["setsar=1", "fps=24", "format=yuv420p"]
+    _ff(studio, ["-f", "concat", "-safe", "0", "-i", lst, "-vf", ",".join(vf), "-r", "24", "-c:v", "libx264",
+                 "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", dst], "kodowanie sceny")
+
+
+def xfade_merge(studio, clips, durs, xd, out, tmp):
+    """Skleja sceny z płynnym przejściem (xfade) po max 10 naraz; długie filmy w kilku poziomach."""
+    level = 0
+    while len(clips) > 1:
+        nxt, nd = [], []
+        for g in range(0, len(clips), 10):
+            grp, gd = clips[g:g + 10], durs[g:g + 10]
+            if len(grp) == 1:
+                nxt.append(grp[0])
+                nd.append(gd[0])
+                continue
+            dst = out if len(clips) <= 10 else os.path.join(tmp, f"x{level}_{g}.mp4")
+            parts, prev, total = [], "[0:v]", gd[0]
+            for k in range(1, len(grp)):
+                lab = f"[v{k}]"
+                parts.append(f"{prev}[{k}:v]xfade=transition=fade:duration={xd:.3f}:offset={total - xd:.3f}{lab}")
+                prev, total = lab, total + gd[k] - xd
+            args = []
+            for c in grp:
+                args += ["-i", c]
+            _ff(studio, args + ["-filter_complex", ";".join(parts), "-map", prev, "-c:v", "libx264", "-preset",
+                                "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", dst],
+                "płynne przejścia")
+            nxt.append(dst)
+            nd.append(total)
+        clips, durs = nxt, nd
+        level += 1
+
+
+def join_film(studio, per_scene, run_id, be, rife):
+    """Klatki scen -> film mp4: każda scena osobno (powiększenie + wyostrzenie), potem płynne przejścia."""
+    B = BACKENDS.get(be, BACKENDS["animatediff"])
+    fps = scene_fps(B, rife)
+    tmp = os.path.join(studio.dir, "tmp", f"film_{run_id}")
+    os.makedirs(tmp, exist_ok=True)
+    out = os.path.join(videos_dir(), f"chicken_film_{run_id}.mp4")
+    clips, durs = [], []
+    try:
+        for k, frames in enumerate(per_scene, 1):
+            dst = os.path.join(tmp, f"c{k:03d}.mp4")
+            encode_scene(studio, frames, fps, B, be == "animatediff" and not rife, dst, os.path.join(tmp, f"c{k:03d}.txt"))
+            clips.append(dst)
+            durs.append(len(frames) / fps)
+        xd = min(CROSSFADE, 0.4 * min(durs)) if CROSSFADE > 0 else 0.0
+        if len(clips) == 1:
+            shutil.copyfile(clips[0], out)
+        elif xd >= 0.1:
+            xfade_merge(studio, clips, durs, xd, out, tmp)
+        else:  # twarde cięcia: bez ponownego kodowania
+            lst = os.path.join(tmp, "all.txt")
+            with open(lst, "w", encoding="utf-8") as f:
+                for c in clips:
+                    f.write("file '" + c.replace("\\", "/").replace("'", r"'\''") + "'\n")
+            _ff(studio, ["-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", "-movflags", "+faststart", out], "sklejanie")
+        if not os.path.exists(out):
+            raise LocalError("Film nie powstał (ffmpeg).")
+        scene_s = (sum(durs) - (len(durs) - 1) * (xd if len(clips) > 1 else 0.0)) / len(durs)
+        try:  # długość sceny dla edycji filmu (media_edit.scene_len)
+            with open(out[:-4] + ".json", "w", encoding="utf-8") as f:
+                json.dump({"backend": be, "scene_s": round(scene_s, 3), "scenes": len(per_scene)}, f)
+        except OSError:
+            pass
+        thumb = os.path.join(videos_dir(), f"chicken_film_{run_id}.png")
+        with open(per_scene[0][0], "rb") as a, open(thumb, "wb") as b:
+            b.write(a.read())
+        return out, thumb
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def join_frames(studio, all_frames, run_id, rife):
@@ -648,20 +1037,23 @@ def join_frames(studio, all_frames, run_id, rife):
     return out, thumb
 
 
+MASCOT = ("a plump domestic farm hen, round chubby body, chestnut-brown feathers, large red comb and red wattles, "
+          "short yellow legs, yellow beak, round orange eye")  # tak wygląda "kurczak": zwykła kura z fermy
+
 SCENE_PROMPT = (
     "Zamień opis filmu użytkownika na prompty do Stable Diffusion 1.5 (AnimateDiff). "
     "Jeśli opis zawiera kilka scen oddzielonych znakiem |, zrób po jednej scenie na każdą część, w tej samej kolejności. "
     "Jeśli jest jeden opis, rozpisz go na dokładnie {n} kolejne sceny krótkiej historii. "
     "Każda scena: jedna linia po angielsku, 15-35 słów, konkretne obiekty, akcja/ruch, otoczenie, światło, styl; "
     "te same postacie opisuj w każdej scenie tymi samymi słowami (spójny wygląd). "
-    "ZASADY: zwierzęta opisuj jako zwierzęta, np. kurczak/kura = 'a cute white chicken bird', kogut = 'a rooster bird' (NIGDY słowo 'chick' - SD rysuje wtedy dziewczynę); postać z opisu zawsze na początku promptu; "
+    "ZASADY: zwierzęta opisuj jako zwierzęta, np. kurczak/kura = '" + MASCOT + "', kogut = 'a rooster bird' (kurczak ma wyglądać jak prawdziwa kura - NIE rób go białego ani puchatego, chyba że użytkownik tak napisze; NIGDY słowo 'chick' - SD rysuje wtedy dziewczynę); postać z opisu zawsze na początku promptu; "
     "KAŻDA linia to osobna, samodzielna scena, która ZAWSZE zaczyna się od głównej postaci (nie pisz linii z samym tłem, światłem ani nastrojem). "
     "Zwróć WYŁĄCZNIE dokładnie {n} linii, bez numerów i komentarzy.\n\nOpis: {text}"
 )
 IMAGE_PROMPT = (
     "Zamień opis obrazka na prompt do Stable Diffusion 1.5: jedna linia po angielsku, 15-40 słów, słowa kluczowe "
     "oddzielone przecinkami (obiekt, wygląd, otoczenie, światło, styl). "
-    "ZASADY: zwierzęta opisuj jako zwierzęta, np. kurczak/kura = 'a cute white chicken bird', kogut = 'a rooster bird' (NIGDY słowo 'chick' - SD rysuje wtedy dziewczynę); postać z opisu zawsze na początku promptu; "
+    "ZASADY: zwierzęta opisuj jako zwierzęta, np. kurczak/kura = '" + MASCOT + "', kogut = 'a rooster bird' (kurczak ma wyglądać jak prawdziwa kura - NIE rób go białego ani puchatego, chyba że użytkownik tak napisze; NIGDY słowo 'chick' - SD rysuje wtedy dziewczynę); postać z opisu zawsze na początku promptu; "
     "NIE dodawaj postaci, ludzi ani zwierząt, których nie ma w opisie. Zwróć tylko prompt.\n\nOpis: {text}"
 )
 
@@ -671,7 +1063,17 @@ def fix_prompt(line):
     line = re.sub(r"\bchicks?\b", "chicken bird", line, flags=re.I)
     if re.search(r"\b(chicken|hen|rooster)s?\b", line, re.I) and not re.search(r"\bbirds?\b", line, re.I):
         line = re.sub(r"\b(chicken|hen|rooster)(s?)\b", r"\1 bird\2", line, count=1, flags=re.I)
+    if re.search(r"\b(chicken|hen)s?\b", line, re.I) and not re.search(r"\bcomb\b", line, re.I):
+        # model tekstowy nie wie, jak wygląda kurczak (pisze 'cute fluffy yellow chicken') - podmieniamy całą frazę
+        # na opis prawdziwej kury; liczba mnoga zostaje, bo wtedy to stado
+        line = _HEN_PHRASE.sub(lambda m: m.group(0) if m.group(0).lower().rstrip().endswith("s") else MASCOT,
+                               line, count=1)
     return line
+
+
+_HEN_PHRASE = re.compile(
+    r"\b(?:(?:a|an|the)\s+)?(?:(?:cute|small|tiny|little|fluffy|baby|yellow|white|adorable|young|fuzzy|sweet|happy|"
+    r"funny|round|chubby|plump|brown|farm|domestic|realistic|tame)[ ,]+)*(?:chicken|hen)s?(?:\s+birds?)?\b", re.I)
 
 
 def clean_lines(text):

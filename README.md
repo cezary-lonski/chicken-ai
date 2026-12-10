@@ -32,6 +32,13 @@ Przy pierwszym starcie wejdź w **Ustawienia** i wklej klucz API wybranego dosta
 Gemini (darmowy): https://aistudio.google.com/apikey, Claude: https://console.anthropic.com, OpenAI: https://platform.openai.com/api-keys.
 Klucze, ustawienia i rozmowy zapisują się tylko lokalnie w `%APPDATA%\ChickenAI`.
 
+## Studio graficzne (obrazki, filmy, głos, muzyka)
+Instalator ma zaznaczone „Zainstaluj studio graficzne”: uruchamia `install-studio.ps1`, który w `<dysk>\ChickenAI\Studio`
+stawia ComfyUI, Pythona 3.12 (przez uv), PyTorch dobrany do karty (RTX 50xx = CUDA 12.8), wtyczki AnimateDiff i RIFE,
+pakiety dla Piper i MusicGen oraz modele DreamShaper 8 i AnimateDiff v2 (ok. 9 GB). Opcja „modele filmowe” dokłada
+LTX-Video 2B i Wan 2.1 1.3B. Skrypt można puścić ponownie (dokończy przerwane pobieranie); dostępny też ze skrótu w menu
+Start i z banera „Zainstaluj studio” w zakładce Studio. Chicken AI znajduje studio samo i uruchamia je przy pierwszym filmie.
+
 ## Budowanie ze źródeł
 ```
 pip install -r requirements.txt
