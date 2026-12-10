@@ -138,3 +138,28 @@ def ask(model, prompt, temperature=0.7, status=None, unload=True):
     with _post("/api/chat", body) as r:
         d = json.loads(r.read().decode("utf-8"))
     return (d.get("message") or {}).get("content", "")
+
+
+TOOL_MODELS = ("qwen2.5", "qwen2.5-coder", "qwen3", "llama3.1", "llama3.2", "mistral", "granite", "command-r")
+
+
+def tool_model(prefer):
+    """Model z obsługą narzędzi: wybrany, a jeśli nie umie, pierwszy zainstalowany, który umie."""
+    names = [m.get("name", "") for m in _get("/api/tags", timeout=10).get("models", [])]
+    if prefer and prefer.split(":")[0] in TOOL_MODELS:
+        return prefer
+    for n in names:
+        if n.split(":")[0] in TOOL_MODELS:
+            return n
+    return None
+
+
+def chat_tools(model, messages, tools, temperature=0.4, max_tokens=2048):
+    """Jeden krok agenta: zwraca wiadomość asystenta (content + ewentualne tool_calls)."""
+    body = {"model": model, "messages": messages, "tools": tools, "stream": False,
+            "options": {"temperature": temperature, "num_predict": max_tokens}}
+    with _post("/api/chat", body) as r:
+        d = json.loads(r.read().decode("utf-8"))
+    if d.get("error"):
+        raise OllamaError("Ollama: " + d["error"])
+    return d.get("message") or {}

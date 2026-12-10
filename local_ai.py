@@ -12,10 +12,32 @@ import time
 import random
 import datetime
 import subprocess
+import threading
 import urllib.request
 import urllib.error
 
-DEFAULT_STUDIO = r"D:\ChickenAI-Studio"
+def _home_drive():
+    """Dysk, na którym zainstalowano aplikację (przy uruchamianiu z kodu: D:, jeśli jest)."""
+    import sys
+    if getattr(sys, "frozen", False):
+        return os.path.splitdrive(sys.executable)[0] or "C:"
+    return "D:" if os.path.isdir("D:\\") else "C:"
+
+
+DEFAULT_STUDIO = os.path.join(_home_drive() + "\\", "ChickenAI", "Studio")
+
+
+def find_studio(preferred=None):
+    """Szuka gotowego studia: zapisane w ustawieniach, {dysk}\\ChickenAI\\Studio, stare ChickenAI-Studio."""
+    import string
+    cands = [preferred, DEFAULT_STUDIO]
+    for L in string.ascii_uppercase[2:]:
+        if os.path.isdir(L + ":\\"):
+            cands += [os.path.join(L + ":\\", "ChickenAI", "Studio"), os.path.join(L + ":\\", "ChickenAI-Studio")]
+    for c in cands:
+        if c and os.path.exists(os.path.join(c, "ComfyUI", "main.py")):
+            return c
+    return preferred or DEFAULT_STUDIO
 PORT = 8188
 BASE = f"http://127.0.0.1:{PORT}"
 CHECKPOINT = "DreamShaper_8_pruned.safetensors"  # SD 1.5 - filmy (AnimateDiff) zawsze na nim
@@ -59,7 +81,7 @@ def stamp():
     return datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
-MAX_PARTS = 120  # długi film na noc: max 120 scen (~4 min filmu, ~15 h liczenia)
+MAX_PARTS = 300  # najdłuższy film: 300 scen = 10 min filmu (liczy się ponad dobę)
 
 
 def split_parts(text):
@@ -190,8 +212,11 @@ class Studio:
         return None
 
     # ---------- zlecenia ----------
-    def run(self, workflow, cancel=None, tick=None, timeout=3600):
-        body = json.dumps({"prompt": workflow, "client_id": "chicken-ai"}).encode("utf-8")
+    def run(self, workflow, cancel=None, tick=None, timeout=3600, preview=None):
+        req_body = {"prompt": workflow, "client_id": "chicken-ai"}
+        if preview:  # podgląd kroków tylko dla tego zlecenia (np. rysowanie na żywo w Studiu)
+            req_body["extra_data"] = {"preview_method": preview}
+        body = json.dumps(req_body).encode("utf-8")
         req = urllib.request.Request(BASE + "/prompt", data=body, headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -218,7 +243,7 @@ class Studio:
                                          "out of memory" in x.lower() for x in msgs) else ""))
                 files = []
                 for out in h.get("outputs", {}).values():
-                    for im in out.get("images", []):
+                    for im in out.get("images", []) + out.get("audio", []):  # obrazki i dźwięk (piosenki)
                         files.append(os.path.join(self.comfy, im.get("type", "output"), im.get("subfolder", ""),
                                                   im["filename"]))
                 return files
@@ -637,7 +662,7 @@ IMAGE_PROMPT = (
     "Zamień opis obrazka na prompt do Stable Diffusion 1.5: jedna linia po angielsku, 15-40 słów, słowa kluczowe "
     "oddzielone przecinkami (obiekt, wygląd, otoczenie, światło, styl). "
     "ZASADY: zwierzęta opisuj jako zwierzęta, np. kurczak/kura = 'a cute white chicken bird', kogut = 'a rooster bird' (NIGDY słowo 'chick' - SD rysuje wtedy dziewczynę); postać z opisu zawsze na początku promptu; "
-    "Zwróć tylko prompt.\n\nOpis: {text}"
+    "NIE dodawaj postaci, ludzi ani zwierząt, których nie ma w opisie. Zwróć tylko prompt.\n\nOpis: {text}"
 )
 
 
@@ -729,3 +754,72 @@ def fit_scenes(lines, n):
         out.append(" ".join(lines[i:j]))
         i = j
     return out
+
+
+class LivePreview(threading.Thread):
+    """Odbiera podglądy z ComfyUI (websocket) - widać każdy krok, jak AI wyłania obrazek z szumu.
+    Prosty klient websocket bez dodatkowych bibliotek."""
+
+    def __init__(self, on_image, on_progress=None):
+        super().__init__(daemon=True)
+        self.on_image, self.on_progress = on_image, on_progress
+        self.stop = False
+        self.sock = None
+
+    def _recv(self, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = self.sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("koniec połączenia")
+            buf += chunk
+        return buf
+
+    def run(self):
+        import base64
+        import socket
+        import struct
+        try:
+            self.sock = socket.create_connection(("127.0.0.1", PORT), timeout=5)
+            key = base64.b64encode(os.urandom(16)).decode()
+            self.sock.sendall((f"GET /ws?clientId=chicken-ai HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n"
+                               f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                               f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += self._recv(1)
+            self.sock.settimeout(1.0)
+            while not self.stop:
+                try:
+                    b1, b2 = self._recv(2)
+                except socket.timeout:
+                    continue
+                self.sock.settimeout(10)
+                op, n = b1 & 0x0F, b2 & 0x7F
+                if n == 126:
+                    n = struct.unpack(">H", self._recv(2))[0]
+                elif n == 127:
+                    n = struct.unpack(">Q", self._recv(8))[0]
+                data = self._recv(n)
+                self.sock.settimeout(1.0)
+                if op == 2 and len(data) > 8 and struct.unpack(">I", data[:4])[0] == 1:
+                    self.on_image(data[8:])  # podgląd kroku (JPEG/PNG)
+                elif op == 1 and self.on_progress:
+                    try:
+                        msg = json.loads(data.decode("utf-8"))
+                        if msg.get("type") == "progress":
+                            self.on_progress(msg["data"]["value"], msg["data"]["max"])
+                    except Exception:
+                        pass
+                elif op == 8:
+                    break
+        except Exception:
+            pass
+        finally:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+
+    def close(self):
+        self.stop = True
