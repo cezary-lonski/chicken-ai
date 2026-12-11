@@ -23,16 +23,24 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
 
 [Files]
-Source: "D:\cb\dist\ChickenAI\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+; ChickenAI.exe powstaje z: pyinstaller ChickenAI.spec (plik jednoplikowy w dist\)
+Source: "dist\ChickenAI.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "install-studio.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Chicken AI"; Filename: "{app}\ChickenAI.exe"
+Name: "{group}\Zainstaluj lub napraw studio graficzne"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-studio.ps1"" -StudioDir ""{code:StudioDir}"" -Pause"
 Name: "{autodesktop}\Chicken AI"; Filename: "{app}\ChickenAI.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Utwórz skrót na pulpicie"
+Name: "studio"; Description: "Zainstaluj studio graficzne (ComfyUI + modele do obrazków, filmów, głosu i muzyki; ok. 9 GB pobierania, 20-60 min)"
+Name: "studiovideo"; Description: "Dodatkowo nowe modele filmowe LTX-Video i Wan 2.1 (ok. 12 GB więcej)"; Flags: unchecked; Tasks: studio
 
 [Run]
+; studio instaluje się PRZED uruchomieniem aplikacji; skrypt można puścić ponownie (dociąga braki)
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-studio.ps1"" -StudioDir ""{code:StudioDir}"" -Pause"; StatusMsg: "Instaluję studio graficzne (to potrwa, postęp w oknie konsoli)..."; Tasks: studio; Flags: waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-studio.ps1"" -StudioDir ""{code:StudioDir}"" -Video -Pause"; StatusMsg: "Dociągam modele filmowe LTX-Video i Wan..."; Tasks: studiovideo; Flags: waituntilterminated
 Filename: "{app}\ChickenAI.exe"; Description: "Uruchom Chicken AI"; Flags: nowait postinstall skipifsilent
 
 [Dirs]

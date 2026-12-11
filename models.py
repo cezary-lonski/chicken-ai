@@ -56,24 +56,31 @@ CATALOG = [
     # ---- filmy ----
     {"id": "animatediff-sd15", "q": 2, "sp": 2, "kind": "video", "name": "AnimateDiff v2 + RIFE (SD 1.5)", "vram": 6, "size": "1,8 GB",
      "plus": "Jedyny, który działa na 6 GB: 2 s sceny, płynne 24 kl./s.", "minus": "Ok. 6 min na scenę, krótkie ujęcia."},
-    {"id": "wan2.1-1.3b", "q": 3, "sp": 2, "good": 12, "kind": "video", "name": "Wan 2.1 1.3B", "vram": 8, "size": "8 GB",
-     "soon": True, "plus": "Spójniejszy ruch i postacie niż AnimateDiff, 5 s ujęcia.", "minus": "Potrzebuje 8 GB, 480p."},
-    {"id": "ltx-video", "q": 3, "sp": 4, "kind": "video", "name": "LTX-Video", "vram": 12, "size": "10 GB",
-     "soon": True, "plus": "Bardzo szybki, prawie w czasie rzeczywistym na mocnej karcie.", "minus": "Czasem rozmyty ruch."},
+    {"id": "wan2.1-1.3b", "q": 4, "sp": 2, "good": 12, "kind": "video", "name": "Wan 2.1 1.3B", "vram": 8, "size": "9,4 GB",
+     "plus": "Spójniejszy ruch i postacie niż AnimateDiff, ujęcia po 5 s.",
+     "minus": "Wolny (kilka-kilkanaście minut na scenę), 480p, potrzebuje 8 GB."},
+    {"id": "ltx-video", "q": 3, "sp": 4, "kind": "video", "name": "LTX-Video 2B distilled", "vram": 8, "size": "9 GB",
+     "plus": "Najszybszy i najdłuższe ujęcia: 5 s w 768×512 (24 kl./s), 1-3 min na scenę.",
+     "minus": "Ruch mniej spójny, słabsze zwierzęta i ludzie niż Wan."},
     {"id": "wan2.1-14b", "q": 5, "sp": 1, "kind": "video", "name": "Wan 2.1 14B", "vram": 24, "size": "30 GB",
      "soon": True, "plus": "Filmy prawie jak z chmury, 720p.", "minus": "Tylko 24 GB, kilkanaście minut na ujęcie."},
     # ---- głos i muzyka (Etap 3 - już widać, co udźwignie komputer) ----
     {"id": "piper-pl", "q": 3, "sp": 5, "kind": "voice", "name": "Piper (polskie głosy)", "vram": 0, "size": "60 MB",
      "plus": "Działa na procesorze, mówi szybciej niż w czasie rzeczywistym.", "minus": "Głos trochę robotyczny."},
     {"id": "xtts-v2", "q": 5, "sp": 2, "good": 8, "kind": "voice", "name": "XTTS v2", "vram": 4, "size": "1,8 GB",
-     "soon": True, "plus": "Naturalny głos z emocjami, mówi po polsku.", "minus": "Wolniejszy, potrzebuje karty 4 GB."},
+     "plus": "Naturalny głos z emocjami, mówi po polsku (tryb Hyper quality).",
+     "minus": "Wolniejszy, karta 4 GB, licencja tylko niekomercyjna."},
     {"id": "musicgen-small", "q": 2, "sp": 2, "kind": "music", "name": "MusicGen Small", "vram": 4, "size": "1,0 GB",
      "plus": "Muzyka w tle z opisu, mieści się na 6 GB.", "minus": "Ok. minuty na kilka sekund muzyki."},
     {"id": "musicgen-medium", "q": 4, "sp": 1, "kind": "music", "name": "MusicGen Medium", "vram": 8, "good": 12, "size": "3,3 GB",
      "plus": "Dużo lepsze melodie i instrumenty.", "minus": "Potrzebuje 8 GB i jest bardzo wolny."},
-    {"id": "musicgen-large", "q": 5, "sp": 1, "kind": "music", "name": "MusicGen Large", "vram": 16, "size": "6,5 GB",
-     "plus": "Najlepsza muzyka: pełne utwory z wieloma instrumentami.", "minus": "Tylko karty 16 GB+."},
+    {"id": "musicgen-large", "q": 5, "sp": 1, "kind": "music", "name": "MusicGen Large", "vram": 12, "size": "6,5 GB",
+     "plus": "Najlepsza muzyka: pełne utwory z wieloma instrumentami (Hyper quality).",
+     "minus": "Karty 12 GB+ (liczy w fp16), bardzo wolny."},
 ]
+
+# id wpisu katalogu filmów -> silnik w local_ai.BACKENDS
+VIDEO_BACKEND_OF = {"animatediff-sd15": "animatediff", "ltx-video": "ltx", "wan2.1-1.3b": "wan"}
 
 KINDS = [("chat", "💬 Tekst i rozmowa"), ("code", "👨‍💻 Kodowanie i agent"), ("image", "🖼 Obrazki"),
          ("video", "🎬 Filmy"), ("voice", "🗣 Głos (lektor)"), ("music", "🎵 Muzyka")]
