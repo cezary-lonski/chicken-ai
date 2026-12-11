@@ -1,3 +1,5 @@
+# Chicken AI - (c) 2026 Cezary Lonski - github.com/cezary-lonski/chicken-ai
+# Wszelkie prawa zastrzezone (patrz LICENSE). Zakaz kopiowania/rebrandingu bez zgody autora.
 """Zabawne, zmieniające się teksty i animowana kropkowana 'kręcąca się' ikonka dla każdej akcji w aplikacji."""
 import random
 import time

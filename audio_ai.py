@@ -1,3 +1,5 @@
+# Chicken AI - (c) 2026 Cezary Lonski - github.com/cezary-lonski/chicken-ai
+# Wszelkie prawa zastrzezone (patrz LICENSE). Zakaz kopiowania/rebrandingu bez zgody autora.
 """Chicken AI - głos (Piper, polskie głosy) i muzyka (MusicGen) w Pythonie studia + miksowanie z filmem (ffmpeg).
 
 Modele liczą się w osobnym procesie Pythona studia (tam są torch, transformers i piper), więc aplikacja

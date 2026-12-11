@@ -48,3 +48,10 @@ Instalator: zbuduj .exe PyInstallerem i skompiluj `installer.iss` w Inno Setup.
 
 ## Wydawanie aktualizacji
 Zwiększ `VERSION` w `chicken_ai.py` i `AppVer` w `installer.iss`, zbuduj instalator i opublikuj release z tagiem `vX.Y.Z-beta` oraz plikiem `ChickenAI-Setup.exe`.
+
+## Licencja
+
+© 2026 Cezary Lonski. Wszelkie prawa zastrzeżone - patrz [LICENSE](LICENSE).
+Kod jest publiczny do wglądu i prywatnego użytku, ale zabronione jest
+kopiowanie, rebranding i wydawanie go pod inną nazwą/marką jako własny
+produkt bez pisemnej zgody autora.

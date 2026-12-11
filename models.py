@@ -1,3 +1,5 @@
+# Chicken AI - (c) 2026 Cezary Lonski - github.com/cezary-lonski/chicken-ai
+# Wszelkie prawa zastrzezone (patrz LICENSE). Zakaz kopiowania/rebrandingu bez zgody autora.
 """Chicken AI - karta graficzna i dobór modeli (czat, obrazki, filmy)."""
 import os
 import re

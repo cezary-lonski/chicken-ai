@@ -1,3 +1,5 @@
+# Chicken AI - (c) 2026 Cezary Lonski - github.com/cezary-lonski/chicken-ai
+# Wszelkie prawa zastrzezone (patrz LICENSE). Zakaz kopiowania/rebrandingu bez zgody autora.
 import os
 import sys
 import json
@@ -37,6 +39,7 @@ APP_NAME = "Chicken AI"
 VERSION = "0.7.0"
 CHANNEL = "beta"
 GITHUB_REPO = "cezary-lonski/chicken-ai"
+import seal  # (c) autora - patrz LICENSE; etykieta autorstwa pokazywana w "O aplikacji"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL = "gemini-flash-latest"
 DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image"
@@ -1779,6 +1782,8 @@ class App(ctk.CTk):
                           "Tryb agenta czyta i zapisuje pliki oraz uruchamia komendy po Twojej zgodzie.\n\n"
                           f"Dane czatów: {DATA_DIR}\nAktualizacje: github.com/{GITHUB_REPO}\n\n"
                           "Powered by pure chicken power").pack(pady=(8, 16), padx=20)
+        ctk.CTkLabel(f, text=seal.LICENSE_NOTE, text_color=C_MUTED, font=ctk.CTkFont("Segoe UI", 11)
+                    ).pack(pady=(0, 18))
         ctk.CTkButton(f, text="Sprawdź aktualizacje", fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
                       text_color="#2a1f0c", command=lambda: self.manual_update_check()).pack(pady=(0, 24))
 

@@ -1,4 +1,6 @@
-﻿"""Lokalne obrazki i filmy przez ComfyUI (Stable Diffusion 1.5 + AnimateDiff + RIFE).
+# Chicken AI - (c) 2026 Cezary Lonski - github.com/cezary-lonski/chicken-ai
+# Wszelkie prawa zastrzezone (patrz LICENSE). Zakaz kopiowania/rebrandingu bez zgody autora.
+"""Lokalne obrazki i filmy przez ComfyUI (Stable Diffusion 1.5 + AnimateDiff + RIFE).
 
 Wszystko działa na karcie graficznej tego komputera, bez kluczy API. ComfyUI z modelami siedzi
 w folderze "studio" (domyślnie D:\\ChickenAI-Studio); Chicken AI sam uruchamia jego serwer w tle

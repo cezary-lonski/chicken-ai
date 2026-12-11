@@ -1,3 +1,5 @@
+# Chicken AI - (c) 2026 Cezary Lonski - github.com/cezary-lonski/chicken-ai
+# Wszelkie prawa zastrzezone (patrz LICENSE). Zakaz kopiowania/rebrandingu bez zgody autora.
 """ACE-Step 1.5 - najlepszy otwarty model piosenek (tryb 💎 Hyper). Działa jako osobny serwer REST
 (oficjalny projekt ACE-Step-1.5 z własnym środowiskiem uv), instalowany do folderu studia na żądanie."""
 import io

@@ -1,3 +1,5 @@
+# Chicken AI - (c) 2026 Cezary Lonski - github.com/cezary-lonski/chicken-ai
+# Wszelkie prawa zastrzezone (patrz LICENSE). Zakaz kopiowania/rebrandingu bez zgody autora.
 """Lokalny czat przez Ollamę (http://127.0.0.1:11434) - bez klucza API i bez internetu.
 
 Chicken AI używa go do rozmowy (dostawca "Ollama") oraz do pisania promptów do obrazków i filmów,
