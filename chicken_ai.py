@@ -3766,7 +3766,9 @@ class App(ctk.CTk):
             parts = local_ai.split_parts(desc)
             job = local_ai.Job(self.studio, "film", parts=n, status=status)
             job.enter("llm")
-            if len(parts) > 8 and settings.get("assist_prompts"):
+            if len(parts) > 1 and all(local_ai.is_english_prompt(x) for x in parts):
+                scenes = [local_ai.fix_prompt(x) for x in parts]  # gotowe angielskie sceny: bez przepisywania przez AI
+            elif len(parts) > 8 and settings.get("assist_prompts"):
                 scenes = []  # Gemini dopracowuje długą listę paczkami po 8 scen
                 for i in range(0, len(parts), 8):
                     ch = parts[i:i + 8]

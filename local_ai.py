@@ -49,7 +49,8 @@ FRAMES = 16          # AnimateDiff: 16 klatek = 2 s przy 8 kl./s
 BASE_FPS = 8
 RIFE_MULT = 3        # 8 kl./s -> 24 kl./s
 NEGATIVE = ("worst quality, low quality, blurry, deformed, ugly, bad anatomy, extra limbs, watermark, text, "
-            "signature, jpeg artifacts")
+            "signature, jpeg artifacts, hybrid creature, chimera, merged animals, mixed creatures, "
+            "bird with bat wings, dragon head on bird")
 
 
 class LocalError(Exception):
@@ -278,13 +279,29 @@ def wf_image(prompt, seed, width=None, height=None, steps=25, prefix="chicken_im
     }
 
 
+FILM_LIVE = {"img": None, "n": 0, "text": ""}  # podgląd na żywo: jak AI tworzy bieżącą scenę filmu (Studio -> Film)
+
+
+def split_negative(prompt):
+    """SD nie rozumie przeczeń: 'no chickens' w opisie dorysowałoby kurczaki. Przenosimy je do negatywnego promptu."""
+    neg = []
+
+    def take(m):
+        neg.append(m.group(1).strip())
+        return ""
+    pos = re.sub(r",?\s*\b(?:no|without)\s+([a-z][a-z \-]*?)\s*(?=,|$)", take, prompt, flags=re.I)
+    return pos.strip(" ,"), ", ".join(neg)
+
+
 def wf_clip(prompt, seed, rife, width=512, height=512, steps=20, prefix="chicken_clip"):
+    prompt, extra_neg = split_negative(prompt)
     wf = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CHECKPOINT}},
         "2": {"class_type": "ADE_AnimateDiffLoaderGen1", "inputs": {
             "model": ["1", 0], "model_name": MOTION_MODEL, "beta_schedule": "sqrt_linear (AnimateDiff)"}},
         "3": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
-        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE, "clip": ["1", 1]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE + (", " + extra_neg if extra_neg else ""),
+                                                         "clip": ["1", 1]}},
         "5": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": FRAMES}},
         "6": {"class_type": "KSampler", "inputs": {
             "model": ["2", 0], "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["5", 0],
@@ -583,20 +600,33 @@ def make_local_film(studio, scenes, cancel=None, status=None, job=None, resume=N
         job.enter(f"part{i}")
         files = None
         for attempt in (1, 2):  # przy długim filmie jedna nieudana scena nie może zepsuć całej nocy
+            def on_img(b, i=i):
+                FILM_LIVE["img"] = b
+                FILM_LIVE["n"] += 1
+
+            def on_step(v, mx, i=i):
+                FILM_LIVE["text"] = f"🎨 AI tworzy scenę {i} z {n} - krok {v} z {mx}"
+            FILM_LIVE["text"] = f"🎨 AI zaczyna scenę {i} z {n} od szumu..."
+            live = LivePreview(on_img, on_step)
+            live.start()
             try:
                 files = studio.run(wf_clip(f"{scene}, {STYLE}", seed, rife, steps=CLIP_STEPS,
-                                           prefix=f"chicken_film_{run_id}_{i}"), cancel, job.tick)
+                                           prefix=f"chicken_film_{run_id}_{i}"), cancel, job.tick,
+                                   preview="latent2rgb")
             except Cancelled:
+                live.close()
                 raise
             except Exception:
                 if n == 1 or attempt == 2:
                     if n == 1:
+                        live.close()
                         raise
                     break
                 studio.ensure_running(cancel)
                 continue
             if files:
                 break
+        live.close()
         if files:
             all_frames += sorted(files)
     if not all_frames:
@@ -653,7 +683,15 @@ SCENE_PROMPT = (
     "Jeśli opis zawiera kilka scen oddzielonych znakiem |, zrób po jednej scenie na każdą część, w tej samej kolejności. "
     "Jeśli jest jeden opis, rozpisz go na dokładnie {n} kolejne sceny krótkiej historii. "
     "Każda scena: jedna linia po angielsku, 15-35 słów, konkretne obiekty, akcja/ruch, otoczenie, światło, styl; "
-    "te same postacie opisuj w każdej scenie tymi samymi słowami (spójny wygląd). "
+    "SPÓJNE POSTACIE: najpierw w myślach ustal jeden krótki angielski opis każdej postaci (liczba, kolor, cechy, "
+    "rekwizyt, np. 'three small white chickens with red combs, one holding a wooden club') i KOPIUJ go słowo w słowo "
+    "w każdej scenie, w której postać występuje - nigdy nie zmieniaj koloru ani liczby. "
+    "RÓŻNE ISTOTY OSOBNO: model nie umie narysować dwóch różnych stworzeń w jednym kadrze (zlewa je w hybrydę), "
+    "więc np. smok i kurczaki zawsze w OSOBNYCH scenach - w scenie ze smokiem dopisz 'no chickens', jak w filmie: "
+    "ujęcie na smoka, potem ujęcie na bohaterów. "
+    "AKCJA PRZEZ SKUTKI: model nie pokaże uderzenia ani kontaktu postaci - pokaż zamach, lot po ciosie, "
+    "postać leżącą po walce, pokonanego przeciwnika z zamkniętymi oczami, itp. "
+    "Jeśli część opisu jest już angielskim promptem, zostaw ją prawie bez zmian. "
     "ZASADY: zwierzęta opisuj jako zwierzęta, np. kurczak/kura = 'a cute white chicken bird', kogut = 'a rooster bird' (NIGDY słowo 'chick' - SD rysuje wtedy dziewczynę); postać z opisu zawsze na początku promptu; "
     "KAŻDA linia to osobna, samodzielna scena, która ZAWSZE zaczyna się od głównej postaci (nie pisz linii z samym tłem, światłem ani nastrojem). "
     "Zwróć WYŁĄCZNIE dokładnie {n} linii, bez numerów i komentarzy.\n\nOpis: {text}"
@@ -672,6 +710,17 @@ def fix_prompt(line):
     if re.search(r"\b(chicken|hen|rooster)s?\b", line, re.I) and not re.search(r"\bbirds?\b", line, re.I):
         line = re.sub(r"\b(chicken|hen|rooster)(s?)\b", r"\1 bird\2", line, count=1, flags=re.I)
     return line
+
+
+def is_english_prompt(text):
+    """Scena napisana już po angielsku (bez polskich liter i typowych polskich słów) - idzie do SD bez zmian."""
+    t = text.lower()
+    if re.search(r"[ąćęłńóśźż]", t):
+        return False
+    words = re.findall(r"[a-z']+", t)
+    pl = {"i", "w", "na", "z", "do", "się", "sie", "jest", "kurczak", "kurczaki", "smok", "który", "ktory", "oraz", "po"}
+    en = {"the", "a", "an", "with", "of", "in", "on", "and", "at", "into", "through"}
+    return len(words) >= 3 and sum(w in en for w in words) > sum(w in pl for w in words)
 
 
 def clean_lines(text):

@@ -103,6 +103,8 @@ class FrameEditor(ctk.CTkFrame):
         self.grid_rowconfigure(2, weight=1)
         self.build()
         self.build_create()
+        if mode == "film":
+            self.after(500, self.live_loop)
 
     # ------------------------------------------------------------------ UI
     def btn(self, parent, text, cmd, accent=False, width=0, **kw):
@@ -351,6 +353,8 @@ class FrameEditor(ctk.CTkFrame):
         self._redraw_job = None
         self.canvas.delete("all")
         if self.base is None:
+            if self.draw_film_live():
+                return
             self.canvas.create_text(self.canvas.winfo_width() // 2, self.canvas.winfo_height() // 2,
                                     text="🎬 Studio kurczaka\nOtwórz film albo obrazek", fill=C_MUTED,
                                     font=("Segoe UI", 16), justify="center")
@@ -365,6 +369,36 @@ class FrameEditor(ctk.CTkFrame):
             img.alpha_composite(red)
         self._photo = ImageTk.PhotoImage(img.resize((vw, vh), Image.BILINEAR))
         self.canvas.create_image(x0, y0, image=self._photo, anchor="nw")
+
+    def draw_film_live(self):
+        """Kręci się film, a w edytorze nic nie ma: pokaż, jak AI tworzy bieżącą scenę (podgląd każdego kroku)."""
+        live = local_ai.FILM_LIVE
+        if self.mode != "film" or not self.app.film or not live.get("img"):
+            return False
+        try:
+            import io
+            im = Image.open(io.BytesIO(live["img"])).convert("RGB")
+        except Exception:
+            return False
+        cw, ch = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height() - 40)
+        k = min(cw / im.width, ch / im.height)
+        im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.BICUBIC)
+        self._live_photo = ImageTk.PhotoImage(im)
+        self.canvas.create_image(cw // 2, ch // 2, image=self._live_photo)
+        self.canvas.create_text(cw // 2, ch + 20, text=live.get("text", ""), fill=C_TEXT,
+                                font=("Segoe UI", 13), justify="center")
+        return True
+
+    def live_loop(self):
+        """Co 120 ms: nowy krok podglądu filmu -> odśwież płótno (tylko gdy zakładka jest widoczna)."""
+        try:
+            live = local_ai.FILM_LIVE
+            stamp = (live.get("n"), live.get("text"), bool(self.app.film))
+            if self.base is None and self.winfo_ismapped() and stamp != getattr(self, "_live_seen", None):
+                self._live_seen = stamp
+                self.redraw()
+        finally:
+            self.after(120, self.live_loop)
 
     def queue_redraw(self):
         if self._redraw_job is None:
