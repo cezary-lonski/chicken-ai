@@ -296,7 +296,7 @@ class Studio:
                                          "out of memory" in x.lower() for x in msgs) else ""))
                 files = []
                 for out in h.get("outputs", {}).values():
-                    for im in out.get("images", []) + out.get("audio", []):  # obrazki i dźwięk (piosenki)
+                    for im in out.get("images", []) + out.get("audio", []) + out.get("3d", []):  # + modele 3D
                         files.append(os.path.join(self.comfy, im.get("type", "output"), im.get("subfolder", ""),
                                                   im["filename"]))
                 return files
@@ -779,6 +779,171 @@ def make_local_image(studio, prompt, cancel=None, status=None, job=None):
     if not files:
         raise LocalError("ComfyUI nie zwróciło obrazka.")
     dst = os.path.join(images_dir(), f"chicken_local_{stamp()}.png")
+    with open(files[0], "rb") as a, open(dst, "wb") as b:
+        b.write(a.read())
+    return dst
+
+
+def upload_input_image(studio, src_path, prefix="chicken_upload"):
+    """Kopiuje dowolny obraz do ComfyUI/input pod unikalną nazwą - tak ComfyUI dostaje obraz wejściowy
+    (obraz->obraz, obraz->film, obraz->model 3D). Zwraca samą nazwę pliku (do wpisania w LoadImage)."""
+    inp = os.path.join(studio.comfy, "input")
+    os.makedirs(inp, exist_ok=True)
+    from PIL import Image
+    name = f"{prefix}_{stamp()}.png"
+    Image.open(src_path).convert("RGB").save(os.path.join(inp, name))
+    return name
+
+
+# ---------------------------------------------------------------- obraz -> obraz (img2img)
+def wf_image_edit(prompt, seed, image_name, denoise=0.6, steps=25, prefix="chicken_edit"):
+    """Wgrany obraz + opis -> nowy obraz: KSampler startuje z obrazu (nie z szumu); denoise steruje jak bardzo
+    AI go zmienia (0.15-0.35 = drobna korekta/styl, 0.5-0.7 = spora przeróbka, blisko 1.0 = prawie nowy obraz)."""
+    return add_hen_ref({
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": IMAGE_CKPT}},
+        "2": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE, "clip": ["1", 1]}},
+        "4": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "5": {"class_type": "VAEEncode", "inputs": {"pixels": ["4", 0], "vae": ["1", 2]}},
+        "6": {"class_type": "KSampler", "inputs": {
+            "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["5", 0],
+            "seed": seed, "steps": steps, "cfg": 7.0, "sampler_name": "dpmpp_2m", "scheduler": "karras",
+            "denoise": denoise}},
+        "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
+        "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": prefix}},
+    }, prompt)
+
+
+def make_local_image_edit(studio, src_image, prompt, denoise=0.6, cancel=None, status=None, job=None):
+    """Obraz z dysku + opis zmiany -> nowy obraz (img2img). src_image: ścieżka do pliku użytkownika."""
+    job = job or Job(studio, "image", status=status, with_llm=False)
+    job.enter("start")
+    studio.ensure_running(cancel)
+    name = upload_input_image(studio, src_image)
+    job.enter("draw")
+    seed = random.randint(1, 2 ** 31)
+    files = studio.run(wf_image_edit(f"{prompt}, {STYLE}", seed, name, denoise=denoise, steps=IMG_STEPS), cancel,
+                       job.tick)
+    job.finish()
+    if not files:
+        raise LocalError("ComfyUI nie zwróciło obrazka.")
+    dst = os.path.join(images_dir(), f"chicken_edit_{stamp()}.png")
+    with open(files[0], "rb") as a, open(dst, "wb") as b:
+        b.write(a.read())
+    return dst
+
+
+# ---------------------------------------------------------------- obraz -> film (image-to-video)
+def wf_clip_i2v(prompt, seed, image_name, rife, width=512, height=512, steps=20, denoise=0.75,
+                prefix="chicken_i2v"):
+    """AnimateDiff zaczyna od wgranego obrazu (nie od czystego szumu): pierwsza klatka zostaje bliska
+    obrazowi, kolejne AI dośpiewuje jako ruch. denoise nizej = wierniej trzyma się obrazu, mniej ruchu."""
+    prompt, extra_neg = split_negative(prompt)
+    wf = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CHECKPOINT}},
+        "2": {"class_type": "ADE_AnimateDiffLoaderGen1", "inputs": {
+            "model": ["1", 0], "model_name": MOTION_MODEL, "beta_schedule": "sqrt_linear (AnimateDiff)"}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE + (", " + extra_neg if extra_neg else ""),
+                                                         "clip": ["1", 1]}},
+        "4i": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "4r": {"class_type": "ImageScale", "inputs": {"image": ["4i", 0], "width": width, "height": height,
+                                                       "upscale_method": "lanczos", "crop": "center"}},
+        "4e": {"class_type": "VAEEncode", "inputs": {"pixels": ["4r", 0], "vae": ["1", 2]}},
+        "5": {"class_type": "RepeatLatentBatch", "inputs": {"samples": ["4e", 0], "amount": FRAMES}},
+        "6": {"class_type": "KSampler", "inputs": {
+            "model": ["2", 0], "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["5", 0],
+            "seed": seed, "steps": steps, "cfg": 7.5, "sampler_name": "euler_ancestral", "scheduler": "normal",
+            "denoise": denoise}},
+        "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
+    }
+    frames = ["7", 0]
+    if rife:
+        wf["8"] = {"class_type": "RIFE VFI", "inputs": {
+            "frames": ["7", 0], "ckpt_name": RIFE_MODEL, "clear_cache_after_n_frames": 10, "multiplier": RIFE_MULT,
+            "fast_mode": True, "ensemble": True, "scale_factor": 1.0,
+            "dtype": "float32", "torch_compile": False, "batch_size": 1}}
+        frames = ["8", 0]
+    wf["9"] = {"class_type": "SaveImage", "inputs": {"images": frames, "filename_prefix": prefix}}
+    return wf
+
+
+def make_local_video_from_image(studio, src_image, prompt, seconds=2.0, denoise=0.75, cancel=None, status=None,
+                                job=None):
+    """Jeden obraz + krótki opis ruchu -> krótki film (AnimateDiff, bez pobierania dodatkowych modeli).
+    Dłuższy niz jedna scena (2 s) film z obrazu robi kolejne sceny tym samym obrazem jako punktem startu."""
+    n = max(1, round(seconds / SCENE_SECONDS))
+    job = job or Job(studio, "film", parts=n, status=status, with_llm=False)
+    studio.ensure_running(cancel)
+    name = upload_input_image(studio, src_image)
+    seed = random.randint(1, 2 ** 31)
+    all_frames = []
+    for i in range(n):
+        job.enter(f"part{i + 1}")
+        files = studio.run(wf_clip_i2v(f"{prompt}, {STYLE}", seed, name, True, denoise=denoise), cancel, job.tick)
+        if not files:
+            raise LocalError("ComfyUI nie zwróciło klatek.")
+        all_frames += sorted(files)
+    job.enter("join")
+    run_id = stamp()
+    out, thumb = join_frames(studio, all_frames, run_id, True)
+    job.finish()
+    return out, thumb
+
+
+# ---------------------------------------------------------------- tekst/obraz -> model 3D (Hunyuan3D 2.0)
+HUNYUAN3D_CKPT = "hunyuan3d-dit-v2_fp16.safetensors"
+HUNYUAN3D_URL = ("https://huggingface.co/Comfy-Org/hunyuan3D_2.0_repackaged/resolve/main/split_files/"
+                 "hunyuan3d-dit-v2_fp16.safetensors")
+
+
+def hunyuan3d_ready(studio):
+    return os.path.exists(os.path.join(studio.comfy, "models", "checkpoints", HUNYUAN3D_CKPT))
+
+
+def wf_mesh(image_name, seed, steps=20, cfg=8.0, resolution=1536, prefix="chicken_mesh"):
+    """Obraz -> model 3D (siatka .glb). Oficjalny pipeline Hunyuan3D 2.0 (Comfy-Org): checkpoint daje model,
+    enkoder CLIP wizyjny i VAE naraz. resolution steruje gęstością siatki (3072 = domyślna jakość producenta,
+    ale ciężka na 6 GB - tu domyślnie niżej, dla pewności że się zmieści)."""
+    return {
+        "1": {"class_type": "ImageOnlyCheckpointLoader", "inputs": {"ckpt_name": HUNYUAN3D_CKPT}},
+        "2": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 1.0}},
+        "3": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "4": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["1", 1], "image": ["3", 0],
+                                                            "crop": "center"}},
+        "5": {"class_type": "Hunyuan3Dv2Conditioning", "inputs": {"clip_vision_output": ["4", 0]}},
+        "6": {"class_type": "EmptyLatentHunyuan3Dv2", "inputs": {"resolution": resolution, "batch_size": 1}},
+        "7": {"class_type": "KSampler", "inputs": {
+            "model": ["2", 0], "positive": ["5", 0], "negative": ["5", 1], "latent_image": ["6", 0],
+            "seed": seed, "steps": steps, "cfg": cfg, "sampler_name": "euler", "scheduler": "normal",
+            "denoise": 1.0}},
+        "8": {"class_type": "VAEDecodeHunyuan3D", "inputs": {"samples": ["7", 0], "vae": ["1", 2],
+                                                             "num_chunks": 8000, "octree_resolution": 256}},
+        "9": {"class_type": "VoxelToMesh", "inputs": {"voxel": ["8", 0], "algorithm": "surface net",
+                                                       "threshold": 0.6}},
+        "10": {"class_type": "SaveGLB", "inputs": {"mesh": ["9", 0], "filename_prefix": prefix}},
+    }
+
+
+def make_local_mesh(studio, src_image, cancel=None, status=None, job=None, resolution=1536):
+    """Obraz (z dysku albo dopiero co wygenerowany z tekstu) -> model 3D .glb. Model Hunyuan3D-2 (4,6 GB) trzeba
+    pobrać raz (zakładka Model 3D w Studiu). Ciężkie zadanie: na 6 GB VRAM liczy się długo (kilkanaście minut+)."""
+    if not hunyuan3d_ready(studio):
+        raise LocalError("Model Hunyuan3D 2.0 nie jest pobrany - pobierz go raz w zakładce Model 3D (4,6 GB).")
+    job = job or Job(studio, "image", status=status, with_llm=False)
+    job.enter("start")
+    studio.ensure_running(cancel)
+    name = upload_input_image(studio, src_image, prefix="chicken_mesh_src")
+    job.enter("draw")
+    if status:
+        status("🧊 AI buduje siatkę 3D (pierwszy raz ładuje 4,6 GB do pamięci)...")
+    seed = random.randint(1, 2 ** 31)
+    files = studio.run(wf_mesh(name, seed, resolution=resolution, prefix="chicken_mesh_" + stamp()), cancel,
+                       job.tick)
+    job.finish()
+    if not files:
+        raise LocalError("ComfyUI nie zwróciło modelu 3D.")
+    dst = os.path.join(media_dir("modele_3d"), f"chicken_model_{stamp()}.glb")
     with open(files[0], "rb") as a, open(dst, "wb") as b:
         b.write(a.read())
     return dst

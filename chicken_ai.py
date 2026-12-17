@@ -33,10 +33,11 @@ import media_edit
 import models
 import studio_page
 import audio_ai
+import cleanup
 import ollama_ai
 
 APP_NAME = "Chicken AI"
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 CHANNEL = "beta"
 GITHUB_REPO = "cezary-lonski/chicken-ai"
 import seal  # (c) autora - patrz LICENSE; etykieta autorstwa pokazywana w "O aplikacji"
@@ -1761,8 +1762,72 @@ class App(ctk.CTk):
                       command=self.logout).pack(side="left", padx=6)
         ctk.CTkButton(brow, text="Zaloguj przez Google", fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
                       text_color="#2a1f0c", command=self.google_login_click).pack(side="left")
+
+        c = ctk.CTkFrame(page, fg_color=C_BUBBLE, corner_radius=18)
+        c.grid(row=2, column=0, sticky="new", pady=(0, 16), padx=(0, 10))
+        c.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(c, text="Pamięć i czyszczenie", font=lf, text_color=C_TEXT, anchor="w"
+                     ).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 0))
+        self.clean_lbl = ctk.CTkLabel(c, text="Sprawdzam zajęte miejsce...", font=small, text_color=C_MUTED,
+                                      anchor="w", justify="left", wraplength=700)
+        self.clean_lbl.grid(row=1, column=0, sticky="w", padx=20, pady=(4, 10))
+        self.clean_vars = {}
+        opts = [("obrazki", "Zdjęcia"), ("filmy", "Filmy"), ("modele_3d", "Modele 3D"),
+                ("muzyka", "Muzyka/piosenki/głos (robocze, niezapisane gdzie indziej)")]
+        chk_row = ctk.CTkFrame(c, fg_color="transparent")
+        chk_row.grid(row=2, column=0, sticky="w", padx=20, pady=(0, 6))
+        for i, (key, label) in enumerate(opts):
+            v = ctk.BooleanVar(value=False)
+            self.clean_vars[key] = v
+            ctk.CTkCheckBox(chk_row, text=label, variable=v, text_color=C_TEXT, fg_color=C_ACCENT,
+                            hover_color=C_ACCENT_HOVER).grid(row=i, column=0, sticky="w", pady=3)
+        crow = ctk.CTkFrame(c, fg_color="transparent")
+        crow.grid(row=3, column=0, sticky="e", padx=20, pady=(6, 18))
+        ctk.CTkButton(crow, text="Odśwież", fg_color="#3a3639", hover_color="#4a4548",
+                      text_color=C_TEXT, command=self.refresh_cleanup).pack(side="left", padx=6)
+        ctk.CTkButton(crow, text="Wyczyść teraz (na stałe)", fg_color="#b14545", hover_color="#c95b5b",
+                      text_color="#fff", command=self.run_cleanup).pack(side="left")
+
         self.on_settings()
+        self.refresh_cleanup()
         return outer
+
+    def refresh_cleanup(self):
+        try:
+            info = cleanup.scan(self.studio)
+        except Exception as e:
+            self.clean_lbl.configure(text=f"Nie udało się sprawdzić: {e}")
+            return
+        def gb(n):
+            return n / (1024 ** 3)
+        lines = [f"Tymczasowe (zawsze kasowane): {gb(info['temp'][1]):.2f} GB"]
+        for key in ("obrazki", "filmy", "modele_3d", "muzyka"):
+            lines.append(f"{info[key][0].split(' - ')[0].split(' (')[0]}: {gb(info[key][1]):.2f} GB")
+        total_safe = info["temp"][1]
+        self.clean_lbl.configure(text=" · ".join(lines) +
+                                 f"\nZaznaczone kategorie kasują pliki NA STAŁE, bez kosza.")
+        self._clean_info = info
+
+    def run_cleanup(self):
+        info = getattr(self, "_clean_info", None) or cleanup.scan(self.studio)
+        selected = [k for k, v in self.clean_vars.items() if v.get()]
+        gb = lambda n: n / (1024 ** 3)
+        total = info["temp"][1] + sum(info[k][1] for k in selected)
+        names = ", ".join(info[k][0].split(" (")[0] for k in selected) if selected else "brak"
+        if not messagebox.askyesno(
+                "Wyczyścić na stałe?",
+                f"Zostaną skasowane NA STAŁE (bez kosza, bez cofnięcia):\n\n"
+                f"- pliki tymczasowe ({gb(info['temp'][1]):.2f} GB)\n"
+                f"- wybrane: {names} ({gb(sum(info[k][1] for k in selected)):.2f} GB)\n\n"
+                f"Razem: {gb(total):.2f} GB. Kontynuować?"):
+            return
+        try:
+            freed = cleanup.clean(self.studio, selected)
+        except Exception as e:
+            messagebox.showerror("Błąd czyszczenia", str(e))
+            return
+        messagebox.showinfo("Gotowe", f"Zwolniono {freed / (1024 ** 3):.2f} GB.")
+        self.refresh_cleanup()
 
     def build_about_page(self, parent):
         outer = ctk.CTkFrame(parent, fg_color="transparent")

@@ -1,8 +1,8 @@
 # Chicken AI - (c) 2026 Cezary Lonski - github.com/cezary-lonski/chicken-ai
 # Wszelkie prawa zastrzezone (patrz LICENSE). Zakaz kopiowania/rebrandingu bez zgody autora.
 """
-Chicken AI CLI - generowanie obrazow, filmow, muzyki, piosenek i glosu BEZ otwierania okna
-aplikacji. Mysli dla agentow/skryptow (np. Claude Code), ktore chca zlecic Chicken AI
+Chicken AI CLI - generowanie obrazow, filmow, modeli 3D, muzyki, piosenek i glosu BEZ otwierania
+okna aplikacji. Mysli dla agentow/skryptow (np. Claude Code), ktore chca zlecic Chicken AI
 konkretne zadanie z linii polecen, jednym wywolaniem, i dostac z powrotem sciezke pliku.
 
 Uzywa tego samego studia (ComfyUI) i tych samych silnikow co aplikacja z oknem - wlacza je
@@ -12,11 +12,18 @@ samo je wlaczylo.
 Przyklady:
   python chicken_cli.py image "kurczak w zlotej zbroi na tle zamku"
   python chicken_cli.py image "a brave white rooster in golden armor, castle background" --no-translate
+  python chicken_cli.py edit-image zamek.png "dodaj zlote kopuly i nocne niebo z gwiazdami" --strength 0.5
+  python chicken_cli.py image-film zamek.png "chmury plyna po niebie, kamera powoli jedzie w przod" --seconds 2
+  python chicken_cli.py mesh "kurczak w zbroi, figurka" --resolution 1536
+  python chicken_cli.py mesh --image figurka.png
   python chicken_cli.py film "trzy kurczaki wyruszaja z wioski by pokonac smoka" --seconds 30 --music --voice
   python chicken_cli.py film "scena 1 | scena 2 | scena 3" --no-translate
   python chicken_cli.py music "wesola, chwytliwa muzyka 8-bit" --seconds 20
   python chicken_cli.py song "piosenka o kurczakach budujacych zamek" --seconds 60
   python chicken_cli.py voice "Czesc, tu kurczak!" --voice gosia
+
+Model 3D (polecenie 'mesh') potrzebuje Hunyuan3D 2.0 (4,6 GB), pobierz go raz w aplikacji
+(Studio -> Model 3D -> Pobierz model) - CLI sam go nie pobiera.
 
 Kazda komenda na koncu drukuje JEDNA linie JSON w stdout, np.:
   {"ok": true, "file": "D:\\...\\chicken_local_20261211_120000.png"}
@@ -104,6 +111,58 @@ def cmd_image(args):
         log(f"Prompt: {prompt}")
         path = local_ai.make_local_image(studio, prompt, status=status)
         return {"ok": True, "file": path, "prompt": prompt}
+    finally:
+        maybe_stop(studio, args.keep_studio)
+
+
+def cmd_edit_image(args):
+    studio = get_studio(args)
+    try:
+        if not os.path.exists(args.image):
+            raise SystemExit(f"Nie znaleziono pliku: {args.image}")
+        prompt = english_image_prompt(args.text, not args.no_translate)
+        log(f"Prompt: {prompt}")
+        path = local_ai.make_local_image_edit(studio, args.image, prompt, denoise=args.strength, status=status)
+        return {"ok": True, "file": path, "prompt": prompt}
+    finally:
+        maybe_stop(studio, args.keep_studio)
+
+
+def cmd_image_film(args):
+    studio = get_studio(args)
+    try:
+        if not os.path.exists(args.image):
+            raise SystemExit(f"Nie znaleziono pliku: {args.image}")
+        prompt = english_image_prompt(args.text, not args.no_translate) if args.text else "slow gentle motion"
+        log(f"Prompt ruchu: {prompt}")
+        path, thumb = local_ai.make_local_video_from_image(studio, args.image, prompt, seconds=args.seconds,
+                                                            denoise=args.strength, status=status)
+        return {"ok": True, "file": path, "thumb": thumb, "prompt": prompt}
+    finally:
+        maybe_stop(studio, args.keep_studio)
+
+
+def cmd_mesh(args):
+    studio = get_studio(args)
+    try:
+        if not local_ai.hunyuan3d_ready(studio):
+            raise SystemExit("Model Hunyuan3D 2.0 (4,6 GB) nie jest pobrany. Pobierz go raz w aplikacji "
+                             "(Studio -> Model 3D -> Pobierz model) albo recznie pod models/checkpoints/"
+                             f"{local_ai.HUNYUAN3D_CKPT} z {local_ai.HUNYUAN3D_URL}")
+        src_image = args.image
+        prompt_used = None
+        if not src_image:
+            if not args.text:
+                raise SystemExit("Podaj --image (gotowy obraz) albo opis tekstowy (najpierw wygeneruje z niego "
+                                 "obraz, potem model 3D).")
+            prompt_used = english_image_prompt(args.text, not args.no_translate)
+            log(f"Prompt obrazu bazowego: {prompt_used}")
+            src_image = local_ai.make_local_image(studio, prompt_used, status=status)
+            log(f"Obraz bazowy: {src_image}")
+        elif not os.path.exists(src_image):
+            raise SystemExit(f"Nie znaleziono pliku: {src_image}")
+        path = local_ai.make_local_mesh(studio, src_image, status=status, resolution=args.resolution)
+        return {"ok": True, "file": path, "source_image": src_image, "prompt": prompt_used}
     finally:
         maybe_stop(studio, args.keep_studio)
 
@@ -205,6 +264,38 @@ def main():
     im.add_argument("text", help="Opis po polsku (domyslnie tlumaczony) albo gotowy angielski prompt")
     im.add_argument("--no-translate", action="store_true", help="Opis jest juz gotowym angielskim promptem")
     im.set_defaults(fn=cmd_image)
+
+    ei = sub.add_parser("edit-image", help="Obraz -> obraz (zmiana istniejacego obrazka wg opisu)",
+                        parents=[common])
+    ei.add_argument("image", help="Sciezka do obrazu wejsciowego")
+    ei.add_argument("text", help="Co zmienic/dodac, po polsku albo angielsku")
+    ei.add_argument("--strength", type=float, default=0.5,
+                    help="0.15-0.35 = drobna korekta, 0.5-0.7 = spora przerobka, ~1.0 = prawie nowy obraz "
+                         "(domyslnie 0.5)")
+    ei.add_argument("--no-translate", action="store_true")
+    ei.set_defaults(fn=cmd_edit_image)
+
+    ifm = sub.add_parser("image-film", help="Obraz -> krotki film (AnimateDiff, bez dodatkowych modeli)",
+                         parents=[common])
+    ifm.add_argument("image", help="Sciezka do obrazu wejsciowego (pierwsza klatka)")
+    ifm.add_argument("text", nargs="?", default="",
+                     help="Opis ruchu/kamery (opcjonalny, po polsku albo angielsku)")
+    ifm.add_argument("--seconds", type=float, default=2, help="Dlugosc w sekundach (domyslnie 2)")
+    ifm.add_argument("--strength", type=float, default=0.75,
+                     help="Jak bardzo AI odchodzi od obrazu przy animowaniu (domyslnie 0.75; nizej = wierniej "
+                          "trzyma sie obrazu, mniej ruchu)")
+    ifm.add_argument("--no-translate", action="store_true")
+    ifm.set_defaults(fn=cmd_image_film)
+
+    me = sub.add_parser("mesh", help="Model 3D (.glb) z tekstu albo obrazu (Hunyuan3D 2.0)", parents=[common])
+    me.add_argument("text", nargs="?", default="",
+                    help="Opis obiektu (najpierw wygeneruje obraz, potem model 3D); pomin, jesli dajesz --image")
+    me.add_argument("--image", help="Gotowy obraz jako podstawa modelu 3D (zamiast opisu)")
+    me.add_argument("--resolution", type=int, default=1536,
+                    help="Gestosc siatki 3D: wyzej = dokladniej, ale wiecej VRAM i czasu (domyslnie 1536; "
+                         "producent zaleca 3072 na mocniejszych kartach)")
+    me.add_argument("--no-translate", action="store_true")
+    me.set_defaults(fn=cmd_mesh)
 
     fi = sub.add_parser("film", help="Krotki film (AnimateDiff/LTX/Wan)", parents=[common])
     fi.add_argument("text", help="Opis po polsku, albo sceny po angielsku oddzielone '|'")
