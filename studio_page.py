@@ -1332,6 +1332,193 @@ class SongPanel(AudioPanel):
         self.run(job, f"🎤 Piosenka{' 💎 hyper' if hyper else ''} ({self.len_m.get()}) · {tags[:60]}")
 
 
+class MeshPanel(ctk.CTkFrame):
+    """Zakładka Model 3D: z opisu (najpierw obrazek, potem model) albo z gotowego zdjęcia (Hunyuan3D 2.0)."""
+
+    def __init__(self, master, app):
+        super().__init__(master, fg_color="transparent")
+        self.app, self.kind = app, "mesh"
+        self.busy = False
+        self.glb = None
+        self.src_image = None
+        self.grid_columnconfigure(0, weight=1)
+        F = lambda n=13, b="normal": ctk.CTkFont("Segoe UI", n, b)
+        card = ctk.CTkFrame(self, fg_color=C_PANEL, corner_radius=14)
+        card.grid(row=0, column=0, sticky="ew")
+        card.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(card, text="🧊 Nowy model 3D", font=F(17, "bold"), text_color=C_TEXT
+                     ).grid(row=0, column=0, columnspan=3, sticky="w", padx=16, pady=(14, 6))
+        ctk.CTkLabel(card, text="Opis (albo wybierz zdjęcie poniżej):", text_color=C_MUTED, font=F()
+                     ).grid(row=1, column=0, sticky="w", padx=(16, 8))
+        self.ask = ctk.CTkEntry(card, height=34, fg_color="#211e21", text_color=C_TEXT, font=F(),
+                                placeholder_text="np. kurczak w złotej zbroi, figurka")
+        self.ask.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 16), pady=4)
+        row2 = ctk.CTkFrame(card, fg_color="transparent")
+        row2.grid(row=2, column=1, columnspan=2, sticky="w", pady=(2, 4))
+        self._b(row2, "📂 Wybierz zdjęcie zamiast opisu", self.pick_image).pack(side="left", padx=(0, 6))
+        self.src_l = ctk.CTkLabel(row2, text="", text_color=C_MUTED, font=F(12))
+        self.src_l.pack(side="left", padx=6)
+        ctk.CTkLabel(card, text="Dokładność siatki:", text_color=C_MUTED, font=F()).grid(
+            row=3, column=0, sticky="w", padx=(16, 8))
+        res_row = ctk.CTkFrame(card, fg_color="transparent")
+        res_row.grid(row=3, column=1, columnspan=2, sticky="w", pady=4)
+        self.res_l2 = ctk.CTkLabel(res_row, text="1536", text_color=C_TEXT, font=F(), width=50)
+        self.res_s = ctk.CTkSlider(res_row, from_=1024, to=3072, number_of_steps=4, width=200,
+                                   progress_color=C_ACCENT, button_color=C_TEXT,
+                                   command=lambda v: self.res_l2.configure(text=str(round(v / 512) * 512)))
+        self.res_s.set(1536)
+        self.res_s.pack(side="left", padx=6)
+        self.res_l2.pack(side="left")
+        ctk.CTkLabel(res_row, text="  (wyżej = dokładniej, dłużej, więcej VRAM)", text_color=C_MUTED,
+                     font=F(12)).pack(side="left")
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 10))
+        self.go_b = self._b(row, "🧊 Stwórz model 3D", self.create, True)
+        self.go_b.pack(side="left", padx=(0, 6))
+        self.dl_b = self._b(row, "⬇ Pobierz model Hunyuan3D (4,6 GB)", self.download)
+        self.info = ctk.CTkLabel(card, text="", text_color=C_MUTED, font=F(12), anchor="w", wraplength=760,
+                                 justify="left")
+        self.info.grid(row=5, column=0, columnspan=3, sticky="w", padx=16, pady=(0, 12))
+        self._info_default = ("Z opisu: najpierw AI narysuje obrazek, potem zrobi z niego model. Plik wynikowy to "
+                              ".glb (otwórz go np. w aplikacji „Przestrzeń 3D” z Windows albo w Blenderze).")
+        self.refresh_model()
+        self.build_result()
+        self.bind("<Map>", lambda e: self.refresh_model(), add="+")
+
+    def _b(self, parent, text, cmd, accent=False):
+        return ctk.CTkButton(parent, text=text, command=cmd, height=34, corner_radius=17,
+                             fg_color=C_ACCENT if accent else "#3a363b",
+                             hover_color=C_ACCENT_HOVER if accent else "#4a4548",
+                             text_color="#2a1f0c" if accent else C_TEXT, font=ctk.CTkFont("Segoe UI", 13))
+
+    def status(self, t):
+        self.info.configure(text=t)
+
+    def build_result(self):
+        F = lambda n=13, b="normal": ctk.CTkFont("Segoe UI", n, b)
+        res = self.res = ctk.CTkFrame(self, fg_color=C_PANEL, corner_radius=14)
+        self.res_l = ctk.CTkLabel(res, text="", text_color=C_TEXT, font=F(14, "bold"), anchor="w")
+        self.res_l.pack(anchor="w", padx=16, pady=(12, 6))
+        r2 = ctk.CTkFrame(res, fg_color="transparent")
+        r2.pack(anchor="w", padx=12, pady=(0, 14))
+        self._b(r2, "📂 Pokaż plik", self.show_file).pack(side="left", padx=4)
+        self._b(r2, "💾 Zapisz jako…", self.save).pack(side="left", padx=4)
+
+    def refresh_model(self):
+        if self.busy:
+            return
+        if local_ai.hunyuan3d_ready(self.app.studio):
+            self.dl_b.pack_forget()
+            self.go_b.configure(state="normal")
+            self.status(self._info_default)
+        else:
+            self.dl_b.pack(side="left", padx=6, after=self.go_b)
+            self.go_b.configure(state="disabled")
+            self.status("Do modeli 3D potrzebny jest model Hunyuan3D 2.0 (4,6 GB, pobiera się raz do studia).")
+
+    def download(self):
+        if self.busy:
+            return
+        dst = os.path.join(self.app.studio.comfy, "models", "checkpoints", local_ai.HUNYUAN3D_CKPT)
+        self.busy = True
+        self.dl_b.configure(state="disabled")
+        box = {"t": "Pobieram Hunyuan3D..."}
+
+        def work():
+            try:
+                import models
+                models.download(local_ai.HUNYUAN3D_URL, dst,
+                                progress=lambda f: box.__setitem__("t", f"Pobieram Hunyuan3D: {f * 100:.0f}% z 4,6 GB"))
+                box["ok"] = True
+            except Exception as e:
+                box["err"] = str(e)
+
+        def tick():
+            if "ok" not in box and "err" not in box:
+                self.status(box["t"])
+                return self.after(500, tick)
+            self.busy = False
+            self.dl_b.configure(state="normal")
+            if "err" in box:
+                self.status("Pobieranie nie wyszło: " + box["err"][:200])
+            self.refresh_model()
+        threading.Thread(target=work, daemon=True).start()
+        tick()
+
+    def pick_image(self):
+        p = filedialog.askopenfilename(title="Zdjęcie jako podstawa modelu 3D",
+                                       filetypes=[("Obraz", "*.png *.jpg *.jpeg *.webp"), ("Wszystkie pliki", "*.*")])
+        if not p:
+            return
+        self.src_image = p
+        self.src_l.configure(text="📂 " + os.path.basename(p) + "  (✖ opis poniżej będzie wtedy pominięty)")
+
+    def show_file(self):
+        if self.glb:
+            os.startfile(os.path.dirname(self.glb))
+
+    def save(self):
+        if not self.glb:
+            return
+        dst = filedialog.asksaveasfilename(title="Zapisz model 3D", defaultextension=".glb",
+                                           initialfile=os.path.basename(self.glb), filetypes=[("glTF", "*.glb")])
+        if dst:
+            shutil.copy(self.glb, dst)
+            self.status("Zapisano: " + dst)
+
+    def create(self):
+        if self.busy:
+            return
+        text = self.ask.get().strip()
+        src_image = self.src_image
+        if not src_image and not text:
+            return self.status("Podaj opis albo wybierz zdjęcie.")
+        if self.app.film:
+            return self.status("Studio kręci teraz film - model 3D zrobię, jak skończy.")
+        studio = self.app.studio
+        resolution = round(self.res_s.get() / 512) * 512
+        self.busy = True
+        self.go_b.configure(state="disabled")
+        box = {"t": "Pracuję..."}
+        if getattr(self, "_bar", None) is None:
+            self._bar = ctk.CTkProgressBar(self, height=8, progress_color=C_ACCENT, fg_color=C_SEL,
+                                           mode="indeterminate")
+        self._bar.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 10))
+        self._bar.start()
+
+        def work():
+            try:
+                img = src_image
+                if not img:
+                    box["t"] = "✍ AI zamienia opis na prompt obrazka..."
+                    prompt = self.app.llm_text(dict(self.app.settings), (
+                        f"Describe in ONE English line, for an image generator: {text}. "
+                        f"Reply with the description only.")) or text
+                    img = local_ai.make_local_image(studio, prompt, status=lambda t: box.__setitem__("t", "🖼 " + t))
+                box["t"] = "🧊 AI buduje siatkę 3D (pierwszy raz ładuje model do pamięci)..."
+                box["glb"] = local_ai.make_local_mesh(studio, img, status=lambda t: box.__setitem__("t", "🧊 " + t),
+                                                      resolution=resolution)
+            except Exception as e:
+                box["err"] = str(e)
+
+        def tick():
+            if "glb" not in box and "err" not in box:
+                self.status(box["t"])
+                return self.after(250, tick)
+            self._bar.stop()
+            self._bar.grid_remove()
+            self.busy = False
+            self.go_b.configure(state="normal")
+            if "err" in box:
+                return self.status("Nie wyszło: " + box["err"][:250])
+            self.glb = box["glb"]
+            self.res_l.configure(text="🧊 Model 3D · " + os.path.basename(self.glb))
+            self.res.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+            self.status("Gotowe! " + self.glb)
+        threading.Thread(target=work, daemon=True).start()
+        tick()
+
+
 class StudioPage(ctk.CTkFrame):
     """Studio z zakładkami: Film, Obraz, Muzyka, Głos - w każdej tworzenie nowego i edycja."""
 
@@ -1340,7 +1527,8 @@ class StudioPage(ctk.CTkFrame):
         self.app = app
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
-        self.tabs = ctk.CTkSegmentedButton(self, values=["🎬 Film", "🖼 Obraz", "🎵 Muzyka", "🎤 Piosenka", "🗣 Głos"],
+        self.tabs = ctk.CTkSegmentedButton(self, values=["🎬 Film", "🖼 Obraz", "🎵 Muzyka", "🎤 Piosenka", "🗣 Głos",
+                                                         "🧊 Model 3D"],
                                            command=self.show, height=36, font=ctk.CTkFont("Segoe UI", 14),
                                            selected_color=C_ACCENT, selected_hover_color=C_ACCENT_HOVER,
                                            text_color="#2a1f0c", unselected_color="#3a363b",
@@ -1351,7 +1539,8 @@ class StudioPage(ctk.CTkFrame):
                       "🖼 Obraz": ("image", lambda: FrameEditor(self, app, "image")),
                       "🎵 Muzyka": ("music", lambda: AudioPanel(self, app, "music")),
                       "🎤 Piosenka": ("song", lambda: SongPanel(self, app)),
-                      "🗣 Głos": ("voice", lambda: AudioPanel(self, app, "voice"))}
+                      "🗣 Głos": ("voice", lambda: AudioPanel(self, app, "voice")),
+                      "🧊 Model 3D": ("mesh", lambda: MeshPanel(self, app))}
         self.tabs.set("🎬 Film")
         self.current = "🎬 Film"
         self._install_proc = None
