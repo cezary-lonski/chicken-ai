@@ -1486,6 +1486,10 @@ class MeshPanel(ctk.CTkFrame):
         self._bar.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 10))
         self._bar.start()
 
+        def set_status(prefix, t):
+            # Job.status() woła z krotką (nagłówek, sekund_zostalo); inne wywołania - zwykłym tekstem
+            box["t"] = prefix + (t[0] if isinstance(t, tuple) else t)
+
         def work():
             try:
                 img = src_image
@@ -1494,9 +1498,10 @@ class MeshPanel(ctk.CTkFrame):
                     prompt = self.app.llm_text(dict(self.app.settings), (
                         f"Describe in ONE English line, for an image generator: {text}. "
                         f"Reply with the description only.")) or text
-                    img = local_ai.make_local_image(studio, prompt, status=lambda t: box.__setitem__("t", "🖼 " + t))
+                    img = local_ai.make_local_image(studio, prompt,
+                                                    status=lambda t: set_status("🖼 ", t))
                 box["t"] = "🧊 AI buduje siatkę 3D (pierwszy raz ładuje model do pamięci)..."
-                box["glb"] = local_ai.make_local_mesh(studio, img, status=lambda t: box.__setitem__("t", "🧊 " + t),
+                box["glb"] = local_ai.make_local_mesh(studio, img, status=lambda t: set_status("🧊 ", t),
                                                       resolution=resolution)
             except Exception as e:
                 box["err"] = str(e)
