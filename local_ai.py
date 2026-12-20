@@ -814,8 +814,9 @@ def wf_image_edit(prompt, seed, image_name, denoise=0.6, steps=25, prefix="chick
     }, prompt)
 
 
-def make_local_image_edit(studio, src_image, prompt, denoise=0.6, cancel=None, status=None, job=None):
-    """Obraz z dysku + opis zmiany -> nowy obraz (img2img). src_image: ścieżka do pliku użytkownika."""
+def make_local_image_edit(studio, src_image, prompt, denoise=0.6, cancel=None, status=None, job=None, preview=None):
+    """Obraz z dysku + opis zmiany -> nowy obraz (img2img). src_image: ścieżka do pliku użytkownika.
+    preview: np. "latent2rgb" - dla podglądu na żywo w Studiu (LivePreview po stronie wołającego)."""
     job = job or Job(studio, "image", status=status, with_llm=False)
     job.enter("start")
     studio.ensure_running(cancel)
@@ -823,7 +824,7 @@ def make_local_image_edit(studio, src_image, prompt, denoise=0.6, cancel=None, s
     job.enter("draw")
     seed = random.randint(1, 2 ** 31)
     files = studio.run(wf_image_edit(f"{prompt}, {STYLE}", seed, name, denoise=denoise, steps=IMG_STEPS), cancel,
-                       job.tick)
+                       job.tick, preview=preview)
     job.finish()
     if not files:
         raise LocalError("ComfyUI nie zwróciło obrazka.")

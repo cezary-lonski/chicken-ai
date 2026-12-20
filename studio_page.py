@@ -133,10 +133,9 @@ class FrameEditor(ctk.CTkFrame):
                                  font=ctk.CTkFont("Segoe UI", 12))
         self.info.pack(side="left", padx=12)
 
-        # ---- narzędzia
-        tools = ctk.CTkFrame(self, fg_color=C_PANEL, corner_radius=14, width=210)
+        # ---- narzędzia (przewijane - sporo sekcji, nie mieszczą się zawsze na mniejszym oknie)
+        tools = ctk.CTkScrollableFrame(self, fg_color=C_PANEL, corner_radius=14, width=210)
         tools.grid(row=2, column=0, sticky="ns", padx=(0, 10))
-        tools.grid_propagate(False)
         ctk.CTkLabel(tools, text="Narzędzia", font=ctk.CTkFont("Segoe UI", 15, "bold"),
                      text_color=C_TEXT).pack(anchor="w", padx=14, pady=(12, 6))
         self.tool_btns = {}
@@ -174,6 +173,32 @@ class FrameEditor(ctk.CTkFrame):
         ctk.CTkLabel(tools, text="Zamaluj miejsce narzędziem ✨, opisz po polsku, co ma tam być. "
                      "AI zmieni tylko zamalowany fragment.", text_color=C_MUTED, wraplength=180, justify="left",
                      font=ctk.CTkFont("Segoe UI", 11)).pack(anchor="w", padx=12, pady=(6, 6))
+        if not film:
+            ctk.CTkLabel(tools, text="Edytuj cały obraz", font=ctk.CTkFont("Segoe UI", 15, "bold"),
+                        text_color=C_TEXT).pack(anchor="w", padx=14, pady=(14, 4))
+            self.edit_prompt = ctk.CTkTextbox(tools, height=60, fg_color="#211e21", text_color=C_TEXT, wrap="word",
+                                              font=ctk.CTkFont("Segoe UI", 12))
+            self.edit_prompt.pack(fill="x", padx=12)
+            self.edit_prompt.insert("1.0", "np. zmień zbroję na złotą")
+            self.edit_b = self.btn(tools, "✨ Edytuj obraz", self.edit_whole, accent=True)
+            self.edit_b.pack(fill="x", padx=12, pady=(4, 3))
+            ctk.CTkLabel(tools, text="Zmienia cały obrazek wg opisu, bez malowania - np. inny strój, inne tło.",
+                        text_color=C_MUTED, wraplength=180, justify="left",
+                        font=ctk.CTkFont("Segoe UI", 11)).pack(anchor="w", padx=12, pady=(2, 6))
+        if film:
+            ctk.CTkLabel(tools, text="Ożyw zdjęcie", font=ctk.CTkFont("Segoe UI", 15, "bold"),
+                        text_color=C_TEXT).pack(anchor="w", padx=14, pady=(14, 4))
+            self.i2v_src = None
+            self.i2v_photo = PhotoAttach(tools, on_change=self.on_i2v_photo, size=64)
+            self.i2v_photo.pack(anchor="w", padx=12, pady=(0, 4))
+            self.i2v_prompt = ctk.CTkEntry(tools, placeholder_text="ruch, np. powoli faluje na wietrze",
+                                          fg_color="#211e21", text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 12))
+            self.i2v_prompt.pack(fill="x", padx=12, pady=(0, 4))
+            self.i2v_b = self.btn(tools, "🎬 Ożyw zdjęcie", self.animate_photo, accent=True)
+            self.i2v_b.pack(fill="x", padx=12, pady=(0, 3))
+            ctk.CTkLabel(tools, text="Dołącz zdjęcie i opisz ruch - AI zrobi z niego krótki film (ok. 2 s), "
+                        "od razu otwarty tutaj do dalszej edycji.", text_color=C_MUTED, wraplength=180,
+                        justify="left", font=ctk.CTkFont("Segoe UI", 11)).pack(anchor="w", padx=12, pady=(2, 6))
         self.music_e = ctk.CTkEntry(tools, placeholder_text="🎵 muzyka, np. wesoła przygoda", fg_color="#211e21",
                                     text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 12))
         self.voice_e = ctk.CTkEntry(tools, placeholder_text="🗣 tekst lektora", fg_color="#211e21",
@@ -914,6 +939,127 @@ class FrameEditor(ctk.CTkFrame):
         tick()
         self.busy_anim(prog)
 
+    def edit_whole(self):
+        """Zmienia cały otwarty obrazek wg opisu (img2img), z podglądem na żywo jak draw_live."""
+        if self.busy:
+            return
+        if self.base is None:
+            return self.status("Najpierw otwórz albo narysuj obrazek.")
+        text = self.edit_prompt.get("1.0", "end").strip()
+        if not text:
+            return self.status("Opisz, co ma się zmienić.")
+        if self.app.film:
+            return self.status("Studio kręci teraz film w tle - poczekaj, aż skończy.")
+        self.commit_paint()
+        self.stop_play()
+        self.busy = True
+        self.edit_b.configure(state="disabled", text="AI edytuje...")
+        studio = self.app.studio
+        src = self.frames[self.idx]
+        prog = {"t": "Uruchamiam studio...", "done": None}
+
+        def work():
+            try:
+                studio.ensure_running(status=lambda *a: prog.__setitem__("t", "Uruchamiam studio..."))
+                prog["t"] = "✍ Tłumaczę opis na prompt..."
+                st = dict(self.app.settings)
+                sd = (self.app.to_sd_prompts(st, local_ai.IMAGE_PROMPT, text, 1) or [text])[0]
+                prog["t"] = "🎨 AI zmienia obrazek - z Twojego zdjęcia, krok po kroku..."
+
+                def on_img(b):
+                    prog["prev"] = b
+                    prog["pn"] = prog.get("pn", 0) + 1
+
+                def on_step(v, mx):
+                    prog["t"] = f"🎨 AI edytuje: krok {v} z {mx}"
+                    prog["frac"] = v / max(1, mx)
+                live = local_ai.LivePreview(on_img, on_step)
+                live.start()
+                try:
+                    dst = local_ai.make_local_image_edit(studio, src, sd, preview="latent2rgb")
+                finally:
+                    live.close()
+                prog["path"] = dst
+                prog["sd"] = sd
+                prog["done"] = "ok"
+            except Exception as e:
+                prog["done"] = str(e)
+
+        shown = {"pn": 0}
+
+        def show_img(im):
+            self.base = im
+            self.paint = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            self.mask = Image.new("L", im.size, 0)
+            self.redraw()
+
+        def tick():
+            pn = prog.get("pn", 0)
+            if pn != shown["pn"] and prog.get("prev"):
+                shown["pn"] = pn
+                try:
+                    import io
+                    im = Image.open(io.BytesIO(prog["prev"])).convert("RGB")
+                    show_img(im.resize((512, 512 * im.height // max(1, im.width)), Image.BICUBIC))
+                except Exception:
+                    pass
+            self.status(prog["t"])
+            if prog["done"] is None:
+                return self.after(80, tick)
+            self.busy = False
+            self.edit_b.configure(state="normal", text="✨ Edytuj obraz")
+            if prog["done"] == "ok":
+                self.open_file(prog["path"])
+                self.status("Gotowe! Prompt: " + prog.get("sd", "")[:120])
+            else:
+                self.status("Nie udało się edytować: " + prog["done"][:200])
+        threading.Thread(target=work, daemon=True).start()
+        tick()
+        self.busy_anim(prog)
+
+    def on_i2v_photo(self, path):
+        self.i2v_src = path
+
+    def animate_photo(self):
+        """Ożywia dołączone zdjęcie w krótki film (AnimateDiff) i otwiera wynik od razu w edytorze."""
+        if self.busy:
+            return
+        if not self.i2v_src:
+            return self.status("Najpierw dołącz zdjęcie (+ obok).")
+        if self.app.film:
+            return self.status("Studio kręci teraz film w tle - poczekaj, aż skończy.")
+        text = self.i2v_prompt.get().strip() or "slow gentle motion"
+        self.stop_play()
+        self.busy = True
+        self.i2v_b.configure(state="disabled", text="AI ożywia zdjęcie...")
+        studio = self.app.studio
+        src = self.i2v_src
+        box = {"t": "Uruchamiam studio..."}
+
+        def set_status(t):
+            box["t"] = t[0] if isinstance(t, tuple) else t
+
+        def work():
+            try:
+                sd = text if local_ai.is_english_prompt(text) else (
+                    self.app.to_sd_prompts(dict(self.app.settings), local_ai.IMAGE_PROMPT, text, 1) or [text])[0]
+                box["out"], box["thumb"] = local_ai.make_local_video_from_image(studio, src, sd, status=set_status)
+            except Exception as e:
+                box["err"] = str(e)
+
+        def tick():
+            if "out" not in box and "err" not in box:
+                self.status(box["t"])
+                return self.after(250, tick)
+            self.busy = False
+            self.i2v_b.configure(state="normal", text="🎬 Ożyw zdjęcie")
+            if "err" in box:
+                return self.status("Nie wyszło: " + box["err"][:200])
+            self.open_file(box["out"])
+            self.status("Gotowe! Możesz teraz dalej edytować ten film.")
+        threading.Thread(target=work, daemon=True).start()
+        tick()
+
 
 class AudioPanel(ctk.CTkFrame):
     """Zakładka Muzyka albo Głos: tworzenie nowego, odsłuch, zapis, dodanie do filmu, otwarcie własnego pliku."""
@@ -1332,6 +1478,51 @@ class SongPanel(AudioPanel):
         self.run(job, f"🎤 Piosenka{' 💎 hyper' if hyper else ''} ({self.len_m.get()}) · {tags[:60]}")
 
 
+class PhotoAttach(ctk.CTkFrame):
+    """Mała miniaturka załączonego zdjęcia z przyciskiem + (dodaj/zmień) i ✖ (usuń). Używana wszędzie, gdzie
+    można dołączyć zdjęcie (model 3D, edycja obrazka, ożywianie zdjęcia w film) - zawsze pokazuje realny
+    podgląd zdjęcia, nie samą nazwę pliku."""
+
+    def __init__(self, master, on_change=None, size=84):
+        super().__init__(master, fg_color="transparent")
+        self.path = None
+        self.on_change = on_change
+        self.size = size
+        self._photo = None
+        self.thumb_b = ctk.CTkButton(self, text="+", width=size, height=size, corner_radius=14,
+                                     fg_color="#3a363b", hover_color="#4a4548", text_color=C_MUTED,
+                                     font=ctk.CTkFont("Segoe UI", 26), command=self.pick)
+        self.thumb_b.grid(row=0, column=0)
+        self.clear_b = ctk.CTkButton(self, text="✖", width=20, height=20, corner_radius=10,
+                                     fg_color="#b14545", hover_color="#c95b5b", text_color="#fff",
+                                     font=ctk.CTkFont("Segoe UI", 10), command=self.clear)
+
+    def pick(self):
+        p = filedialog.askopenfilename(title="Wybierz zdjęcie",
+                                       filetypes=[("Obraz", "*.png *.jpg *.jpeg *.webp *.bmp"),
+                                                  ("Wszystkie pliki", "*.*")])
+        if p:
+            self.set_path(p)
+
+    def set_path(self, p):
+        self.path = p
+        img = Image.open(p).convert("RGB")
+        img.thumbnail((self.size, self.size))
+        self._photo = ctk.CTkImage(light_image=img, dark_image=img, size=img.size)
+        self.thumb_b.configure(image=self._photo, text="")
+        self.clear_b.place(in_=self.thumb_b, relx=1.0, rely=0.0, anchor="ne", x=6, y=-6)
+        if self.on_change:
+            self.on_change(p)
+
+    def clear(self):
+        self.path = None
+        self._photo = None
+        self.thumb_b.configure(image=None, text="+")
+        self.clear_b.place_forget()
+        if self.on_change:
+            self.on_change(None)
+
+
 class MeshPanel(ctk.CTkFrame):
     """Zakładka Model 3D: z opisu (najpierw obrazek, potem model) albo z gotowego zdjęcia (Hunyuan3D 2.0)."""
 
@@ -1348,16 +1539,20 @@ class MeshPanel(ctk.CTkFrame):
         card.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(card, text="🧊 Nowy model 3D", font=F(17, "bold"), text_color=C_TEXT
                      ).grid(row=0, column=0, columnspan=3, sticky="w", padx=16, pady=(14, 6))
-        ctk.CTkLabel(card, text="Opis (albo wybierz zdjęcie poniżej):", text_color=C_MUTED, font=F()
-                     ).grid(row=1, column=0, sticky="w", padx=(16, 8))
-        self.ask = ctk.CTkEntry(card, height=34, fg_color="#211e21", text_color=C_TEXT, font=F(),
-                                placeholder_text="np. kurczak w złotej zbroi, figurka")
-        self.ask.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 16), pady=4)
+        ctk.CTkLabel(card, text="Opis (sam, albo razem ze zdjęciem - np. zmiana, którą ma zrobić AI):",
+                     text_color=C_MUTED, font=F()).grid(row=1, column=0, columnspan=3, sticky="w", padx=(16, 8))
         row2 = ctk.CTkFrame(card, fg_color="transparent")
-        row2.grid(row=2, column=1, columnspan=2, sticky="w", pady=(2, 4))
-        self._b(row2, "📂 Wybierz zdjęcie zamiast opisu", self.pick_image).pack(side="left", padx=(0, 6))
-        self.src_l = ctk.CTkLabel(row2, text="", text_color=C_MUTED, font=F(12))
-        self.src_l.pack(side="left", padx=6)
+        row2.grid(row=2, column=0, columnspan=3, sticky="ew", padx=16, pady=(2, 4))
+        row2.grid_columnconfigure(1, weight=1)
+        self.photo = PhotoAttach(row2, on_change=self.on_photo_change)
+        self.photo.grid(row=0, column=0, padx=(0, 10), pady=(0, 4))
+        self.ask = ctk.CTkEntry(row2, height=34, fg_color="#211e21", text_color=C_TEXT, font=F(),
+                                placeholder_text="np. kurczak w złotej zbroi, figurka")
+        self.ask.grid(row=0, column=1, sticky="ew")
+        self.src_l = ctk.CTkLabel(row2, text="+ dodaj zdjęcie (opcjonalnie) - można użyć samego opisu, "
+                                  "samego zdjęcia, albo obu naraz (AI najpierw zmieni zdjęcie wg opisu)",
+                                  text_color=C_MUTED, font=F(12), anchor="w", wraplength=600, justify="left")
+        self.src_l.grid(row=1, column=1, sticky="w", pady=(2, 0))
         ctk.CTkLabel(card, text="Dokładność siatki:", text_color=C_MUTED, font=F()).grid(
             row=3, column=0, sticky="w", padx=(16, 8))
         res_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -1450,13 +1645,15 @@ class MeshPanel(ctk.CTkFrame):
         threading.Thread(target=work, daemon=True).start()
         tick()
 
-    def pick_image(self):
-        p = filedialog.askopenfilename(title="Zdjęcie jako podstawa modelu 3D",
-                                       filetypes=[("Obraz", "*.png *.jpg *.jpeg *.webp"), ("Wszystkie pliki", "*.*")])
-        if not p:
-            return
-        self.src_image = p
-        self.src_l.configure(text="📂 " + os.path.basename(p) + "  (✖ opis poniżej będzie wtedy pominięty)")
+    def on_photo_change(self, path):
+        self.src_image = path
+        if path:
+            self.src_l.configure(text="Zdjęcie załączone: " + os.path.basename(path) +
+                                 " - jeśli dopiszesz opis, AI najpierw zmieni zdjęcie wg opisu, dopiero potem "
+                                 "zrobi model 3D.")
+        else:
+            self.src_l.configure(text="+ dodaj zdjęcie (opcjonalnie) - można użyć samego opisu, "
+                                 "samego zdjęcia, albo obu naraz (AI najpierw zmieni zdjęcie wg opisu)")
 
     def show_file(self):
         if self.glb:
@@ -1497,14 +1694,18 @@ class MeshPanel(ctk.CTkFrame):
 
         def work():
             try:
-                img = src_image
-                if not img:
-                    box["t"] = "✍ AI zamienia opis na prompt obrazka..."
-                    prompt = self.app.llm_text(dict(self.app.settings), (
-                        f"Describe in ONE English line, for an image generator: {text}. "
-                        f"Reply with the description only.")) or text
-                    img = local_ai.make_local_image(studio, prompt,
-                                                    status=lambda t: set_status("🖼 ", t))
+                box["t"] = "✍ AI zamienia opis na prompt obrazka..."
+                prompt = self.app.llm_text(dict(self.app.settings), (
+                    f"Describe in ONE English line, for an image generator: {text}. "
+                    f"Reply with the description only.")) or text if text else None
+                if src_image and text:
+                    box["t"] = "🖼 AI zmienia Twoje zdjęcie wg opisu..."
+                    img = local_ai.make_local_image_edit(studio, src_image, prompt,
+                                                         status=lambda t: set_status("🖼 ", t))
+                elif src_image:
+                    img = src_image
+                else:
+                    img = local_ai.make_local_image(studio, prompt, status=lambda t: set_status("🖼 ", t))
                 box["t"] = "🧊 AI buduje siatkę 3D (pierwszy raz ładuje model do pamięci)..."
                 box["glb"] = local_ai.make_local_mesh(studio, img, status=lambda t: set_status("🧊 ", t),
                                                       resolution=resolution)

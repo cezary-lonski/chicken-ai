@@ -37,7 +37,7 @@ import cleanup
 import ollama_ai
 
 APP_NAME = "Chicken AI"
-VERSION = "0.7.4"
+VERSION = "0.7.5"
 CHANNEL = "beta"
 GITHUB_REPO = "cezary-lonski/chicken-ai"
 import seal  # (c) autora - patrz LICENSE; etykieta autorstwa pokazywana w "O aplikacji"
