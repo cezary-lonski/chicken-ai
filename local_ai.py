@@ -901,15 +901,39 @@ def hunyuan3d_ready(studio):
     return os.path.exists(os.path.join(studio.comfy, "models", "checkpoints", HUNYUAN3D_CKPT))
 
 
-def wf_mesh(image_name, seed, steps=20, cfg=8.0, resolution=1536, prefix="chicken_mesh"):
+BG_REMOVAL_CKPT = "birefnet.safetensors"
+BG_REMOVAL_URL = "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors"
+
+
+def bg_removal_ready(studio):
+    return os.path.exists(os.path.join(studio.comfy, "models", "background_removal", BG_REMOVAL_CKPT))
+
+
+def wf_mesh(image_name, seed, steps=20, cfg=8.0, resolution=1536, prefix="chicken_mesh", remove_bg=True):
     """Obraz -> model 3D (siatka .glb). Oficjalny pipeline Hunyuan3D 2.0 (Comfy-Org): checkpoint daje model,
     enkoder CLIP wizyjny i VAE naraz. resolution steruje gęstością siatki (3072 = domyślna jakość producenta,
-    ale ciężka na 6 GB - tu domyślnie niżej, dla pewności że się zmieści)."""
-    return {
+    ale ciężka na 6 GB - tu domyślnie niżej, dla pewności że się zmieści). Hunyuan3D jest trenowany na
+    izolowanych obiektach (bez tła) - bez usunięcia tła model robi płaski "obrazek na płycie" zamiast bryły,
+    więc jeśli model BiRefNet jest pobrany, najpierw czyścimy tło (biały background) przed enkodowaniem."""
+    g = {
         "1": {"class_type": "ImageOnlyCheckpointLoader", "inputs": {"ckpt_name": HUNYUAN3D_CKPT}},
         "2": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 1.0}},
         "3": {"class_type": "LoadImage", "inputs": {"image": image_name}},
-        "4": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["1", 1], "image": ["3", 0],
+    }
+    img_src = ["3", 0]
+    if remove_bg:
+        g["20"] = {"class_type": "LoadBackgroundRemovalModel", "inputs": {"bg_removal_name": BG_REMOVAL_CKPT}}
+        g["21"] = {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["20", 0], "image": ["3", 0],
+                                                                 "resolution": 1024}}
+        g["24"] = {"class_type": "GetImageSize", "inputs": {"image": ["3", 0]}}
+        g["23"] = {"class_type": "EmptyImage", "inputs": {"width": ["24", 0], "height": ["24", 1],
+                                                           "batch_size": 1, "color": 16777215}}
+        g["22"] = {"class_type": "ImageCompositeMasked", "inputs": {
+            "destination": ["23", 0], "source": ["3", 0], "mask": ["21", 0],
+            "x": 0, "y": 0, "resize_source": False}}
+        img_src = ["22", 0]
+    g.update({
+        "4": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["1", 1], "image": img_src,
                                                             "crop": "center"}},
         "5": {"class_type": "Hunyuan3Dv2Conditioning", "inputs": {"clip_vision_output": ["4", 0]}},
         "6": {"class_type": "EmptyLatentHunyuan3Dv2", "inputs": {"resolution": resolution, "batch_size": 1}},
@@ -922,7 +946,8 @@ def wf_mesh(image_name, seed, steps=20, cfg=8.0, resolution=1536, prefix="chicke
         "9": {"class_type": "VoxelToMesh", "inputs": {"voxel": ["8", 0], "algorithm": "surface net",
                                                        "threshold": 0.6}},
         "10": {"class_type": "SaveGLB", "inputs": {"mesh": ["9", 0], "filename_prefix": prefix}},
-    }
+    })
+    return g
 
 
 def make_local_mesh(studio, src_image, cancel=None, status=None, job=None, resolution=1536):
@@ -938,8 +963,9 @@ def make_local_mesh(studio, src_image, cancel=None, status=None, job=None, resol
     if status:
         status("🧊 AI buduje siatkę 3D (pierwszy raz ładuje 4,6 GB do pamięci)...")
     seed = random.randint(1, 2 ** 31)
-    files = studio.run(wf_mesh(name, seed, resolution=resolution, prefix="chicken_mesh_" + stamp()), cancel,
-                       job.tick)
+    remove_bg = bg_removal_ready(studio)
+    files = studio.run(wf_mesh(name, seed, resolution=resolution, prefix="chicken_mesh_" + stamp(),
+                               remove_bg=remove_bg), cancel, job.tick)
     job.finish()
     if not files:
         raise LocalError("ComfyUI nie zwróciło modelu 3D.")

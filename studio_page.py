@@ -1420,6 +1420,7 @@ class MeshPanel(ctk.CTkFrame):
         if self.busy:
             return
         dst = os.path.join(self.app.studio.comfy, "models", "checkpoints", local_ai.HUNYUAN3D_CKPT)
+        bg_dst = os.path.join(self.app.studio.comfy, "models", "background_removal", local_ai.BG_REMOVAL_CKPT)
         self.busy = True
         self.dl_b.configure(state="disabled")
         box = {"t": "Pobieram Hunyuan3D..."}
@@ -1429,6 +1430,10 @@ class MeshPanel(ctk.CTkFrame):
                 import models
                 models.download(local_ai.HUNYUAN3D_URL, dst,
                                 progress=lambda f: box.__setitem__("t", f"Pobieram Hunyuan3D: {f * 100:.0f}% z 4,6 GB"))
+                if not local_ai.bg_removal_ready(self.app.studio):
+                    models.download(local_ai.BG_REMOVAL_URL, bg_dst,
+                                    progress=lambda f: box.__setitem__(
+                                        "t", f"Pobieram usuwanie tła (BiRefNet): {f * 100:.0f}% z 0,4 GB"))
                 box["ok"] = True
             except Exception as e:
                 box["err"] = str(e)
